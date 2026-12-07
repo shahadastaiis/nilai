@@ -21,15 +21,20 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
-    getAcademicYears().then(yrs => {
-        setYears(yrs);
-        const active = yrs.find(y => y.isActive) || yrs[0];
-        if (active) setSelectedYear(active.id);
-    });
-
     const unsubscribe = subscribeToData(() => setRefreshKey(prev => prev + 1));
     return () => unsubscribe();
   }, []);
+
+  useEffect(() => {
+    getAcademicYears().then(yrs => {
+        setYears(yrs);
+        setSelectedYear(prev => {
+            if (prev && yrs.some(y => y.id === prev)) return prev;
+            const active = yrs.find(y => y.isActive) || yrs[0];
+            return active ? active.id : '';
+        });
+    });
+  }, [refreshKey]);
 
   const handleReload = async () => {
       setReloading(true);
@@ -148,13 +153,13 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
         {renderSubMenu()}
 
         <div className="min-h-[400px]">
-            {activeMenu === 'students' && <MasterUserManager role={Role.STUDENT} isFemaleAdmin={isFemaleAdmin} />}
-            {activeMenu === 'lecturers' && <MasterUserManager role={Role.LECTURER} isFemaleAdmin={isFemaleAdmin} />}
-            {activeMenu === 'subjects' && <MasterSubjectManager />}
+            {activeMenu === 'students' && <MasterUserManager role={Role.STUDENT} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
+            {activeMenu === 'lecturers' && <MasterUserManager role={Role.LECTURER} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
+            {activeMenu === 'subjects' && <MasterSubjectManager refreshKey={refreshKey} />}
             {activeMenu === 'classes' && <ClassTransactionManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
             {activeMenu === 'remidi' && <RemidiAdminManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
             {activeMenu === 'settings' && <GradeSettingsManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
-            {activeMenu === 'report' && <RecapManager yearId={selectedYear} years={years} isFemaleAdmin={isFemaleAdmin} />}
+            {activeMenu === 'report' && <RecapManager yearId={selectedYear} years={years} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
             {activeMenu === 'khs' && (
               <KhsManager
                 yearId={selectedYear}
@@ -171,7 +176,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
 
 // --- SUB COMPONENTS ---
 
-const MasterUserManager = ({ role, isFemaleAdmin }: { role: Role, isFemaleAdmin?: boolean }) => {
+const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: Role, isFemaleAdmin?: boolean, refreshKey?: number }) => {
     const [users, setUsers] = useState<User[]>([]);
     const [searchTerm, setSearchTerm] = useState('');
     const [importing, setImporting] = useState(false);
@@ -185,7 +190,7 @@ const MasterUserManager = ({ role, isFemaleAdmin }: { role: Role, isFemaleAdmin?
             }
             setUsers(list);
         });
-    }, [role, isFemaleAdmin]);
+    }, [role, isFemaleAdmin, refreshKey]);
 
     const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -418,14 +423,14 @@ const MasterUserManager = ({ role, isFemaleAdmin }: { role: Role, isFemaleAdmin?
     );
 };
 
-const MasterSubjectManager = () => {
+const MasterSubjectManager = ({ refreshKey }: { refreshKey?: number }) => {
     const [subjects, setSubjects] = useState<MasterSubject[]>([]);
     const [importing, setImporting] = useState(false);
     const [editingSubject, setEditingSubject] = useState<MasterSubject | null>(null);
     
     useEffect(() => {
         getMasterSubjects().then(setSubjects);
-    }, []);
+    }, [refreshKey]);
 
     const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -1724,7 +1729,7 @@ const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { yearId: s
 // ... (Rest of the file remains unchanged: RecapManager, KhsManager) ...
 // Ensuring the rest of the file is included correctly.
 
-const RecapManager = ({ yearId, years, isFemaleAdmin }: { yearId: string, years?: AcademicYear[], isFemaleAdmin?: boolean }) => {
+const RecapManager = ({ yearId, years, isFemaleAdmin, refreshKey }: { yearId: string, years?: AcademicYear[], isFemaleAdmin?: boolean, refreshKey?: number }) => {
     const [recapType, setRecapType] = useState<'REGULAR' | 'REMIDI'>('REGULAR');
     const [classes, setClasses] = useState<Class[]>([]);
     const [selectedClassId, setSelectedClassId] = useState('');
@@ -1737,14 +1742,19 @@ const RecapManager = ({ yearId, years, isFemaleAdmin }: { yearId: string, years?
 
     useEffect(() => {
         if(yearId) {
-            getClassesByYear(yearId).then(clsList => {
-                setClasses(isFemaleAdmin ? clsList.filter(c => c.gender === 'FEMALE') : clsList);
-            });
             setSelectedClassId('');
             setRecapData(null);
             setRemidiRecapData(null);
         }
-    }, [yearId, isFemaleAdmin]);
+    }, [yearId]);
+
+    useEffect(() => {
+        if(yearId) {
+            getClassesByYear(yearId).then(clsList => {
+                setClasses(isFemaleAdmin ? clsList.filter(c => c.gender === 'FEMALE') : clsList);
+            });
+        }
+    }, [yearId, isFemaleAdmin, refreshKey]);
 
     useEffect(() => {
         if(selectedClassId && yearId) {
@@ -1761,7 +1771,7 @@ const RecapManager = ({ yearId, years, isFemaleAdmin }: { yearId: string, years?
                 });
             }
         }
-    }, [selectedClassId, recapType, yearId]);
+    }, [selectedClassId, recapType, yearId, refreshKey]);
 
     const currentClass = useMemo(() => classes.find(c => c.id === selectedClassId), [classes, selectedClassId]);
     const className = currentClass ? `${currentClass.name} (${currentClass.gender === 'MALE' ? 'بنين' : 'بنات'})` : "الفصل الدراسي";

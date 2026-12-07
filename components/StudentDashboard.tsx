@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, AcademicYear, GradeStatus, RemidiRecord } from '../types';
-import { getAcademicYears, getStudentGrades, reloadSpecificData, getStudentRemidiData, generatePdf } from '../services/mockData';
+import { getAcademicYears, getStudentGrades, reloadSpecificData, getStudentRemidiData, generatePdf, subscribeToData } from '../services/mockData';
 import { showSuccess, showError } from '../utils/swal';
 
 interface StudentDashboardProps {
@@ -13,6 +13,7 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
   const [grades, setGrades] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [downloadingPdf, setDownloadingPdf] = useState<'SEM1' | 'SEM2' | 'YEARLY' | null>(null);
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
   const [activeTab, setActiveTab] = useState<'grades' | 'remidi'>('grades');
@@ -24,13 +25,21 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
   }>({ hasFailingGrades: false, eligibleRecords: [], allRecords: [], isPublished: false });
 
   useEffect(() => {
+    const unsubscribe = subscribeToData(() => setRefreshKey(prev => prev + 1));
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
     getAcademicYears().then(data => {
       setYears(data);
-      const active = data.find(y => y.isActive);
-      if (active) setSelectedYear(active.id);
-      else if (data.length > 0) setSelectedYear(data[0].id);
+      setSelectedYear(prev => {
+        if (prev && data.some(y => y.id === prev)) return prev;
+        const active = data.find(y => y.isActive);
+        if (active) return active.id;
+        return data.length > 0 ? data[0].id : '';
+      });
     });
-  }, []);
+  }, [refreshKey]);
 
   useEffect(() => {
     if (user.id && selectedYear) {
@@ -42,7 +51,7 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
         setLoading(false);
       });
     }
-  }, [user.id, selectedYear]);
+  }, [user.id, selectedYear, refreshKey]);
 
   const handleReload = async () => {
     setReloading(true);

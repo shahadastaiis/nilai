@@ -381,6 +381,25 @@ const fetchNoCache = async (url: string, options: RequestInit = {}, maxRetries =
   throw lastError || new Error('Network request failed after retries');
 };
 
+// Helper untuk memaksa Google Apps Script menghapus RAM Cache tabel tertentu
+const bustServerEntityCache = async (entities: string[]): Promise<void> => {
+  if (!API_URL || API_URL.includes("REPLACE_WITH") || entities.length === 0) return;
+  try {
+    await Promise.all(
+      entities.map(sheet =>
+        fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'CREATE_GENERIC', payload: { sheet, data: [] } }),
+          redirect: 'follow'
+        }).catch(() => null)
+      )
+    );
+  } catch (e) {
+    // Ignore cache bust errors silently
+  }
+};
+
 // --- INITIAL LOAD MURNI DARI GOOGLE SHEETS (WITH LOCAL-FIRST SNAPSHOT FALLBACK) ---
 export const fetchInitialData = async (): Promise<boolean> => {
   if (!API_URL || API_URL.includes("REPLACE_WITH")) {
@@ -392,7 +411,9 @@ export const fetchInitialData = async (): Promise<boolean> => {
   const hasWarmSnapshot = loadSnapshotFromLocalCache();
 
   try {
-    const res = await fetchNoCache(`${API_URL}?action=GET_ALL`, { redirect: 'follow' }, 3);
+    // Bersihkan cache tabel utama agar pembacaan awal selalu segar dari Spreadsheet
+    await bustServerEntityCache(['users', 'academic_years', 'master_subjects', 'classes']);
+    const res = await fetchNoCache(`${API_URL}?action=GET_ALL&force=1`, { redirect: 'follow' }, 3);
 
     if (!res.ok) {
       throw new Error(`HTTP Error ${res.status}`);
@@ -432,14 +453,14 @@ export const fetchInitialData = async (): Promise<boolean> => {
   }
 };
 
-// --- SMART DELTA SYNC ENGINE (SINGLE METADATA CHECK + VISIBILITY + ADAPTIVE JITTER) ---
+// --- SMART TWO-WAY DELTA & CONTENT-DIFF SYNC ENGINE ---
 const getAdaptiveSyncDelay = (): number => {
-  // Student or Login screen: 45s - 60s random interval (cuts polling traffic by >90%)
+  // Student or Login screen: 25s - 35s interval
   if (!currentSyncRole || currentSyncRole === Role.STUDENT) {
-    return 45000 + Math.floor(Math.random() * 15000);
+    return 25000 + Math.floor(Math.random() * 10000);
   }
-  // Lecturer / Admin: 16s - 23s random jitter interval (prevents synchronized herd spikes)
-  return 16000 + Math.floor(Math.random() * 7000);
+  // Lecturer / Admin: 10s - 15s interval for responsive two-way spreadsheet sync
+  return 10000 + Math.floor(Math.random() * 5000);
 };
 
 const scheduleNextSync = () => {
@@ -467,67 +488,147 @@ const performSync = async () => {
 
   isSyncing = true;
   try {
-    // 1. Single lightweight request to check server timestamps for all tables
-    const metaRes = await fetchNoCache(`${API_URL}?action=METADATA`, {}, 1);
-    if (!metaRes.ok) return;
+    // 1. Cek timestamp metadata di server
+    const metaRes = await fetchNoCache(`${API_URL}?action=METADATA&force=1`, {}, 1);
+    let anyChanged = false;
 
-    const { metadata: serverTimestamps } = await metaRes.json();
-    if (!serverTimestamps) return;
+    if (metaRes.ok) {
+      const { metadata: serverTimestamps } = await metaRes.json();
+      if (serverTimestamps) {
+        const syncTable = async (key: string, cleaner: (d: any[]) => any[], setter: (d: any[]) => void) => {
+          const serverTime = Number(serverTimestamps[key]) || 0;
+          const localTime = Number(localTimestamps[key]) || 0;
 
-    const syncTable = async (key: string, cleaner: (d: any[]) => any[], setter: (d: any[]) => void) => {
-      const serverTime = Number(serverTimestamps[key]) || 0;
-      const localTime = Number(localTimestamps[key]) || 0;
-
-      if (serverTime > localTime) {
-        const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${key}`, {}, 2);
-        if (!res.ok) return false;
-        const json = await res.json();
-        if (json && json[key]) {
-          setter(cleaner(json[key]));
-          localTimestamps[key] = serverTime;
-          return true;
-        }
-      }
-      return false;
-    };
-
-    const syncRemidiTable = async (key: 'remidi_settings' | 'remidi_records') => {
-      const serverTime = Number(serverTimestamps[key]) || 0;
-      const localTime = Number(localTimestamps[key]) || 0;
-
-      if (serverTime > localTime) {
-        const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${key}`, {}, 2);
-        if (!res.ok) return false;
-        const json = await res.json();
-        if (json && json[key]) {
-          if (key === 'remidi_settings') {
-            applyServerRemidiData(json.remidi_settings, undefined);
-          } else {
-            applyServerRemidiData(undefined, json.remidi_records);
+          if (serverTime > localTime) {
+            const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${key}&force=1`, {}, 2);
+            if (!res.ok) return false;
+            const json = await res.json();
+            if (json && json[key]) {
+              setter(cleaner(json[key]));
+              localTimestamps[key] = serverTime;
+              return true;
+            }
           }
-          localTimestamps[key] = serverTime;
-          return true;
+          return false;
+        };
+
+        const syncRemidiTable = async (key: 'remidi_settings' | 'remidi_records') => {
+          const serverTime = Number(serverTimestamps[key]) || 0;
+          const localTime = Number(localTimestamps[key]) || 0;
+
+          if (serverTime > localTime) {
+            const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${key}&force=1`, {}, 2);
+            if (!res.ok) return false;
+            const json = await res.json();
+            if (json && json[key]) {
+              if (key === 'remidi_settings') {
+                applyServerRemidiData(json.remidi_settings, undefined);
+              } else {
+                applyServerRemidiData(undefined, json.remidi_records);
+              }
+              localTimestamps[key] = serverTime;
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const results = await Promise.all([
+          syncTable('academic_years', cleanAcademicYears, (d) => ACADEMIC_YEARS = d),
+          syncTable('users', cleanUserData, (d) => USERS = d),
+          syncTable('master_subjects', cleanMasterSubjects, (d) => MASTER_SUBJECTS = d),
+          syncTable('classes', cleanClasses, (d) => CLASSES = d),
+          syncTable('class_subjects', cleanClassSubjects, (d) => CLASS_SUBJECTS = d),
+          syncTable('student_enrollments', cleanEnrollments, (d) => ENROLLMENTS = d),
+          syncTable('grades', cleanGrades, (d) => GRADES = d),
+          syncTable('grade_edit_requests', cleanGradeEditRequests, (d) => GRADE_EDIT_REQUESTS = d),
+          syncRemidiTable('remidi_settings'),
+          syncRemidiTable('remidi_records')
+        ]);
+
+        if (results.some(r => r === true)) {
+          anyChanged = true;
         }
       }
-      return false;
-    };
+    }
 
-    const results = await Promise.all([
-      syncTable('academic_years', cleanAcademicYears, (d) => ACADEMIC_YEARS = d),
-      syncTable('users', cleanUserData, (d) => USERS = d),
-      syncTable('master_subjects', cleanMasterSubjects, (d) => MASTER_SUBJECTS = d),
-      syncTable('classes', cleanClasses, (d) => CLASSES = d),
-      syncTable('class_subjects', cleanClassSubjects, (d) => CLASS_SUBJECTS = d),
-      syncTable('student_enrollments', cleanEnrollments, (d) => ENROLLMENTS = d),
-      syncTable('grades', cleanGrades, (d) => GRADES = d),
-      syncTable('grade_edit_requests', cleanGradeEditRequests, (d) => GRADE_EDIT_REQUESTS = d),
-      syncRemidiTable('remidi_settings'),
-      syncRemidiTable('remidi_records')
-    ]);
+    // 2. Two-Way Content-Diff Check:
+    // Jika perubahan dilakukan langsung di Spreadsheet tanpa memperbarui sheet 'metadata'
+    // (mis. copy-paste baris baru), bandingkan isi tabel GET_ALL agar tetap langsung terdeteksi!
+    if (!anyChanged) {
+      const allRes = await fetchNoCache(`${API_URL}?action=GET_ALL&force=1`, {}, 1);
+      if (allRes.ok) {
+        const data = await allRes.json();
+        if (data && typeof data === 'object' && data.success !== false) {
+          if (data.users) {
+            const cleaned = cleanUserData(data.users);
+            if (JSON.stringify(cleaned) !== JSON.stringify(USERS)) {
+              USERS = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.academic_years) {
+            const cleaned = cleanAcademicYears(data.academic_years);
+            if (JSON.stringify(cleaned) !== JSON.stringify(ACADEMIC_YEARS)) {
+              ACADEMIC_YEARS = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.master_subjects) {
+            const cleaned = cleanMasterSubjects(data.master_subjects);
+            if (JSON.stringify(cleaned) !== JSON.stringify(MASTER_SUBJECTS)) {
+              MASTER_SUBJECTS = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.classes) {
+            const cleaned = cleanClasses(data.classes);
+            if (JSON.stringify(cleaned) !== JSON.stringify(CLASSES)) {
+              CLASSES = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.class_subjects) {
+            const cleaned = cleanClassSubjects(data.class_subjects);
+            if (JSON.stringify(cleaned) !== JSON.stringify(CLASS_SUBJECTS)) {
+              CLASS_SUBJECTS = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.student_enrollments) {
+            const cleaned = cleanEnrollments(data.student_enrollments);
+            if (JSON.stringify(cleaned) !== JSON.stringify(ENROLLMENTS)) {
+              ENROLLMENTS = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.grades) {
+            const cleaned = cleanGrades(data.grades);
+            if (JSON.stringify(cleaned) !== JSON.stringify(GRADES)) {
+              GRADES = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.grade_edit_requests) {
+            const cleaned = cleanGradeEditRequests(data.grade_edit_requests);
+            if (JSON.stringify(cleaned) !== JSON.stringify(GRADE_EDIT_REQUESTS)) {
+              GRADE_EDIT_REQUESTS = cleaned;
+              anyChanged = true;
+            }
+          }
+          if (data.remidi_settings || data.remidi_records) {
+            applyServerRemidiData(data.remidi_settings, data.remidi_records);
+          }
+          if (data.metadata) {
+            localTimestamps = { ...localTimestamps, ...data.metadata };
+          }
+        }
+      }
+    }
 
     lastSyncCompletedAt = Date.now();
 
-    if (results.some(r => r === true)) {
+    if (anyChanged) {
       saveSnapshotToLocalCache();
       notifyListeners();
     }
@@ -541,8 +642,8 @@ const performSync = async () => {
 const handleVisibilityOrOnlineChange = () => {
   if (!isSyncActive) return;
   if (typeof document !== 'undefined' && !document.hidden) {
-    // When user returns to tab after >15s, immediately check for delta changes
-    if (Date.now() - lastSyncCompletedAt > 15000) {
+    // When user returns to tab after >5s (e.g. switching from Google Sheets tab back to Website), immediately check for changes!
+    if (Date.now() - lastSyncCompletedAt > 5000) {
       performSync();
     }
     scheduleNextSync();
@@ -567,13 +668,17 @@ export const stopRealtimeSync = () => {
   }
 };
 
-// --- MANUAL RELOAD FUNCTION ---
+// --- MANUAL RELOAD FUNCTION (FORCES SERVER CACHE CLEAR & IMMEDIATE REFRESH) ---
 export const reloadSpecificData = async (entities: string[]): Promise<void> => {
   if (!API_URL) return;
 
   try {
+    // 1. Paksa Google Apps Script menghapus RAM Cache 5 menit untuk tabel yang diminta
+    await bustServerEntityCache(entities);
+
+    // 2. Tarik data terbaru langsung dari Spreadsheet
     const promises = entities.map(async (entity) => {
-      const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${entity}`, { redirect: 'follow' }, 3);
+      const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${entity}&force=1`, { redirect: 'follow' }, 3);
       const json = await res.json();
 
       switch(entity) {
@@ -600,6 +705,12 @@ export const reloadSpecificData = async (entities: string[]): Promise<void> => {
           break;
         case 'grade_edit_requests': 
           if (json.grade_edit_requests) GRADE_EDIT_REQUESTS = cleanGradeEditRequests(json.grade_edit_requests); 
+          break;
+        case 'remidi_settings':
+          if (json.remidi_settings) applyServerRemidiData(json.remidi_settings, undefined);
+          break;
+        case 'remidi_records':
+          if (json.remidi_records) applyServerRemidiData(undefined, json.remidi_records);
           break;
       }
       if (localTimestamps) localTimestamps[entity] = Date.now();

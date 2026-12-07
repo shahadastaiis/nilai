@@ -46,6 +46,12 @@ function setCacheItem(key, dataObj) {
   }
 }
 
+const ALL_DATA_TABLES = [
+  'users', 'academic_years', 'master_subjects', 'classes', 
+  'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests',
+  'remidi_settings', 'remidi_records'
+];
+
 function invalidateSheetCache(sheetName) {
   try {
     const cache = CacheService.getScriptCache();
@@ -55,6 +61,10 @@ function invalidateSheetCache(sheetName) {
     ];
     if (sheetName) {
       keysToRemove.push(CACHE_PREFIX + 'ENTITY_' + String(sheetName).trim());
+    } else {
+      ALL_DATA_TABLES.forEach(function(t) {
+        keysToRemove.push(CACHE_PREFIX + 'ENTITY_' + t);
+      });
     }
     cache.removeAll(keysToRemove);
   } catch (e) {
@@ -70,13 +80,17 @@ function doGet(e) {
   try {
     const params = e.parameter || {};
     const action = params.action;
+    const forceFresh = params.force === '1' || params.nocache === '1';
     
     if (action === 'METADATA') {
-      return getMetadata();
+      if (forceFresh) invalidateSheetCache();
+      return getMetadata(forceFresh);
     } else if (action === 'GET_ENTITY') {
-      return getEntity(params.entity);
+      if (forceFresh) invalidateSheetCache(params.entity);
+      return getEntity(params.entity, forceFresh);
     } else if (action === 'GET_ALL') {
-      return getAllData();
+      if (forceFresh) invalidateSheetCache();
+      return getAllData(forceFresh);
     } else if (action === 'GENERATE_PDF') {
       const type = params.pdfType || 'DEFAULT';
       const yearId = params.yearId || '';
@@ -151,9 +165,11 @@ function doPost(e) {
 // 2. METADATA ENGINE (RAM Cached + Sheet Timestamp)
 // ==========================================
 
-function readMetadataObject(ss) {
-  const cached = getCacheItem('METADATA');
-  if (cached) return cached;
+function readMetadataObject(ss, forceFresh) {
+  if (!forceFresh) {
+    const cached = getCacheItem('METADATA');
+    if (cached) return cached;
+  }
 
   const activeSs = ss || SpreadsheetApp.getActiveSpreadsheet();
   const metaSheet = activeSs.getSheetByName('metadata');
@@ -185,8 +201,8 @@ function readMetadataObject(ss) {
   return metadata;
 }
 
-function getMetadata() {
-  const metadata = readMetadataObject();
+function getMetadata(forceFresh) {
+  const metadata = readMetadataObject(null, forceFresh);
   return jsonResponse({ metadata: metadata });
 }
 
@@ -225,11 +241,13 @@ function updateMetadataTimestamp(sheetName) {
 // 3. DATA READERS (RAM Cached)
 // ==========================================
 
-function readEntityArray(sheetName, ss) {
+function readEntityArray(sheetName, ss, forceFresh) {
   const cleanName = String(sheetName || '').trim();
   const cacheKey = 'ENTITY_' + cleanName;
-  const cached = getCacheItem(cacheKey);
-  if (cached) return cached;
+  if (!forceFresh) {
+    const cached = getCacheItem(cacheKey);
+    if (cached) return cached;
+  }
 
   const activeSs = ss || SpreadsheetApp.getActiveSpreadsheet();
   const sheet = activeSs.getSheetByName(cleanName);
@@ -256,15 +274,17 @@ function readEntityArray(sheetName, ss) {
   return data;
 }
 
-function getEntity(sheetName) {
-  const data = readEntityArray(sheetName);
+function getEntity(sheetName, forceFresh) {
+  const data = readEntityArray(sheetName, null, forceFresh);
   return jsonResponse({ [sheetName]: data });
 }
 
-function getAllData() {
-  const cachedAll = getCacheItem('GET_ALL');
-  if (cachedAll) {
-    return jsonResponse(cachedAll);
+function getAllData(forceFresh) {
+  if (!forceFresh) {
+    const cachedAll = getCacheItem('GET_ALL');
+    if (cachedAll) {
+      return jsonResponse(cachedAll);
+    }
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -276,10 +296,10 @@ function getAllData() {
   
   const result = {};
   tables.forEach(function(t) {
-    result[t] = readEntityArray(t, ss);
+    result[t] = readEntityArray(t, ss, forceFresh);
   });
   
-  result['metadata'] = readMetadataObject(ss);
+  result['metadata'] = readMetadataObject(ss, forceFresh);
   setCacheItem('GET_ALL', result);
 
   // Pastikan sheet 'rekap_nilai' otomatis dibuat jika belum ada di Spreadsheet
@@ -1321,6 +1341,8 @@ function onOpen(e) {
     ui.createMenu('📊 SIAKAD جامعة الإمام الشافعي')
       .addItem('🔄 Buat / Inisialisasi Sheet Rekap Nilai (rekap_nilai)', 'setupRecapSheet')
       .addItem('⚡ Refresh Tabel Nilai Sekarang', 'refreshRecapSheetManual')
+      .addSeparator()
+      .addItem('🌐 Sinkronkan Perubahan Spreadsheet ke Website Sekarang', 'forceSyncAllTablesToWeb')
       .addToUi();
   } catch (err) {
     console.warn('onOpen menu error:', err);
@@ -1328,29 +1350,61 @@ function onOpen(e) {
 }
 
 /**
- * Trigger otomatis saat Admin mengubah Dropdown di sheet 'rekap_nilai':
- * - B2: Dropdown Tahun Akademik (العام الجامعي)
- * - D2: Dropdown Kelas (الفصل الدراسي)
- * - F2: Dropdown Mode Semester (نوع العرض)
- * - H2: Dropdown Jenis Rekap (نوع الكشف)
+ * Memaksa seluruh tabel di Spreadsheet memperbarui timestamp metadata & menghapus RAM Cache
+ * agar perubahan manual / copy-paste di Spreadsheet langsung terbaca di Website detik itu juga.
+ */
+function forceSyncAllTablesToWeb() {
+  try {
+    ALL_DATA_TABLES.forEach(function(tbl) {
+      updateMetadataTimestamp(tbl);
+    });
+    invalidateSheetCache();
+    syncRecapSheetIfActive(SpreadsheetApp.getActiveSpreadsheet());
+  } catch (err) {
+    console.error('forceSyncAllTablesToWeb error:', err);
+  }
+}
+
+/**
+ * Trigger otomatis DUA ARAH (Spreadsheet -> Website & Rekap Nilai):
+ * 1. Saat Admin mengedit sel apa pun pada sheet data (users, academic_years, master_subjects,
+ *    classes, class_subjects, student_enrollments, grades, grade_edit_requests, remidi_settings, remidi_records),
+ *    otomatis memperbarui timestamp di sheet 'metadata' dan menghapus RAM Cache 5 menit
+ *    sehingga Website langsung mendeteksi perubahan secara real-time.
+ * 2. Saat Admin mengubah Dropdown di sheet 'rekap_nilai' (B2, D2, F2, H2), otomatis merender ulang tabel rekap.
  */
 function onEdit(e) {
   try {
     if (!e || !e.range) return;
     const sheet = e.range.getSheet();
-    if (!sheet || sheet.getName() !== REKAP_SHEET_NAME) return;
+    if (!sheet) return;
+    const sheetName = String(sheet.getName() || '').trim();
+    const ss = e.source || SpreadsheetApp.getActiveSpreadsheet();
 
-    const row = e.range.getRow();
-    const col = e.range.getColumn();
+    // 1. Jika yang diedit adalah salah satu sheet database utama -> sinkronkan instan ke Website!
+    if (ALL_DATA_TABLES.indexOf(sheetName) !== -1) {
+      updateMetadataTimestamp(sheetName);
+      invalidateSheetCache(sheetName);
 
-    // Hanya merespons perubahan pada Baris 2 (Baris Filter Dropdown: B2, D2, F2, H2)
-    if (row === 2 && (col === 2 || col === 4 || col === 6 || col === 8)) {
-      const ss = e.source || SpreadsheetApp.getActiveSpreadsheet();
-      const changeType = col === 2 ? 'YEAR_CHANGED' : 'FILTER_CHANGED';
-      renderRecapSheetTable(ss, sheet, changeType);
+      // Jika data yang diedit berkaitan dengan nilai/mahasiswa/kelas, perbarui juga tabel rekap_nilai
+      const recapRelated = ['grades', 'remidi_records', 'student_enrollments', 'class_subjects', 'classes', 'users', 'master_subjects', 'academic_years'];
+      if (recapRelated.indexOf(sheetName) !== -1) {
+        syncRecapSheetIfActive(ss);
+      }
+      return;
+    }
+
+    // 2. Jika yang diedit adalah Dropdown Filter pada sheet 'rekap_nilai' (Baris 2: B2, D2, F2, H2)
+    if (sheetName === REKAP_SHEET_NAME) {
+      const row = e.range.getRow();
+      const col = e.range.getColumn();
+      if (row === 2 && (col === 2 || col === 4 || col === 6 || col === 8)) {
+        const changeType = col === 2 ? 'YEAR_CHANGED' : 'FILTER_CHANGED';
+        renderRecapSheetTable(ss, sheet, changeType);
+      }
     }
   } catch (err) {
-    console.error('onEdit Recap Sheet Error:', err);
+    console.error('onEdit Two-Way Sync Error:', err);
   }
 }
 
