@@ -50,8 +50,8 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
 
         {/* Top Institution Mark */}
         <div className="relative z-10 flex items-center gap-4">
-          <div className="p-3 bg-white/10 backdrop-blur-md rounded-2xl border border-white/15 shadow-lg">
-            <img src={logoUrl} alt="شعار الجامعة" referrerPolicy="no-referrer" className="w-14 h-14 object-contain brightness-0 invert" />
+          <div className="p-2 bg-white/10 backdrop-blur-md rounded-2xl border border-white/15 shadow-lg">
+            <img src={logoUrl} alt="شعار الجامعة" referrerPolicy="no-referrer" className="w-14 h-14 object-contain drop-shadow-sm" />
           </div>
           <div>
             <span className="text-xs font-bold text-emerald-200 block">البوابة الإلكترونية الرسمية</span>

@@ -11,7 +11,7 @@ import {
 // Ubah URL di bawah ini secara langsung jika ada perubahan deployment:
 // ============================================================================
 export const API_URL = "https://script.google.com/macros/s/AKfycbzbanW-yQWFxF3AD46vz77tY9gjQYIFxIzzY_a3n5wyFjdROsGjL0BvxmR9w5ab-LzX/exec";
-export const DEFAULT_LOGO_URL = "https://i.imgur.com/cWxs1lh.png";
+export const DEFAULT_LOGO_URL = "/logo.png";
 
 // Hapus sisa-sisa cache data dummy lama di browser
 try {

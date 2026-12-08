@@ -1143,24 +1143,8 @@ const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { yearId: s
         const semName = sem === 1 ? 'الفصل الأول' : 'الفصل الثاني';
         const report = sem === 1 ? sem1Report : sem2Report;
 
-        // Jika Admin ingin MENUTUP akses penginputan nilai (currentVal === true -> nextVal === false)
-        // Wajib pastikan seluruh mata kuliah sudah terinput nilainya!
         if (!nextVal && report) {
             setActiveCompletenessSem(sem);
-            if (report.totalSubjectsCount === 0) {
-                showError(`لا يمكن إغلاق رصد ${semName} لعدم وجود مقررات دراسية مسندة لطلاب في هذا العام.`);
-                return;
-            }
-            if (!report.isComplete) {
-                showError(
-                    `تنبيه: لا يمكن إغلاق رصد ${semName}! لا يزال هناك (${report.missingSubjectsCount}) مقرر دراسي في (${report.uninputtedByClass.length}) فصل لم يتم إدخال درجاته بعد. يرجى مراجعة قائمة المقررات والمحاضرين أدناه أولاً.`
-                );
-                const warningEl = document.getElementById('completeness-warning-section');
-                if (warningEl) {
-                    warningEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }
-                return;
-            }
         }
 
         const actionTitle = nextVal ? `فتح رصد ${semName}` : `إغلاق رصد ${semName}`;
@@ -1168,7 +1152,9 @@ const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { yearId: s
             ? (report && report.inputtedSubjectsCount > 0
                 ? `هل تريد إعادة فتح ${semName}؟ بما أن الدرجات قد رُصدت مسبقاً، فسيتمكن المحاضرون من تعديل الدرجات فقط عبر تقديم طلب تعديل للإدارة.`
                 : `هل تريد فتح رصد الدرجات لـ ${semName} ليتمكن المحاضرون من إدخال الدرجات؟`)
-            : `جميع المقررات الدراسية (${report?.inputtedSubjectsCount || 0}) مكتملة الرصد. هل تريد إغلاق رصد الدرجات لـ ${semName} نهائياً؟`;
+            : (report && !report.isComplete && report.missingSubjectsCount > 0
+                ? `لا يزال هناك (${report.missingSubjectsCount}) مقرر دراسي لم يكتمل رصده بعد. هل تريد إغلاق رصد الدرجات لـ ${semName} على أي حال؟`
+                : `هل تريد إغلاق رصد الدرجات لـ ${semName}؟`);
 
         const confirmed = await confirmAction(
             actionTitle,
