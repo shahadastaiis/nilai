@@ -179,6 +179,16 @@ const cleanClasses = (raw: any[]): Class[] => {
   );
 };
 
+const resolveCanonicalUserId = (rawId: any): string => {
+  const s = safeString(rawId);
+  if (!s || USERS.length === 0) return s;
+  if (USERS.some(u => u.id === s)) return s;
+  const padded = `0${s}`;
+  const foundPadded = USERS.find(u => u.id === padded);
+  if (foundPadded) return foundPadded.id;
+  return s;
+};
+
 const cleanClassSubjects = (raw: any[]): ClassSubject[] => {
   if (!Array.isArray(raw)) return [];
   return deduplicateById(
@@ -189,7 +199,7 @@ const cleanClassSubjects = (raw: any[]): ClassSubject[] => {
         id: safeString(cs.id),
         classId: safeString(cs.classId),
         masterSubjectId: safeString(cs.masterSubjectId),
-        lecturerId: safeString(cs.lecturerId),
+        lecturerId: resolveCanonicalUserId(cs.lecturerId),
         status: (safeString(cs.status).toUpperCase() || GradeStatus.DRAFT) as GradeStatus
       }))
   );
@@ -203,7 +213,7 @@ const cleanEnrollments = (raw: any[]): StudentEnrollment[] => {
       .map((e, idx) => ({
         ...e,
         id: safeString(e.id) || `${safeString(e.classId)}_${safeString(e.studentId)}_${idx}`,
-        studentId: safeString(e.studentId),
+        studentId: resolveCanonicalUserId(e.studentId),
         classId: safeString(e.classId)
       }))
   );
@@ -231,6 +241,19 @@ const cleanGrades = (raw: any[]): GradeRecord[] => {
         s2Uas = Number(g.sem2_uas_real) || 0;
         s2Type = 'COMPONENT';
         s2Sub = Boolean(g.sem2_submitted);
+      } else if (
+        (typeof g.sem2_uas === 'string' && (g.sem2_uas.toUpperCase() === 'COMPONENT' || g.sem2_uas.toUpperCase() === 'DIRECT')) ||
+        typeof g.sem1_input_type === 'boolean' ||
+        safeString(g.sem1_input_type).toUpperCase() === 'TRUE' ||
+        safeString(g.sem1_input_type).toUpperCase() === 'FALSE'
+      ) {
+        // Handle 11-column header shift or 9-column deleted-column shift
+        s1Type = (safeString(g.sem2_uas).toUpperCase() === 'DIRECT') ? 'DIRECT' : 'COMPONENT';
+        s1Sub = g.sem1_input_type === true || String(g.sem1_input_type).toUpperCase() === 'TRUE' || g.sem1_input_type === 1 || (s1Uts > 0 || s1Uas > 0);
+        s2Uts = Number(g.sem1_submitted) || 0;
+        s2Uas = Number(g.sem2_uts) || 0;
+        s2Type = (safeString(g.sem2_uas).toUpperCase() === 'DIRECT') ? 'DIRECT' : 'COMPONENT';
+        s2Sub = g.sem2_input_type === true || String(g.sem2_input_type).toUpperCase() === 'TRUE' || g.sem2_input_type === 1 || (s2Uts > 0 || s2Uas > 0);
       }
 
       return {
@@ -255,7 +278,7 @@ const cleanGradeEditRequests = (raw: any[]): GradeEditRequest[] => {
     .map(r => ({
       id: safeString(r.id),
       classSubjectId: safeString(r.classSubjectId),
-      lecturerId: safeString(r.lecturerId),
+      lecturerId: resolveCanonicalUserId(r.lecturerId),
       academicYearId: safeString(r.academicYearId),
       semester: (Number(r.semester) === 2 ? 2 : 1) as 1 | 2,
       isRemidi: Boolean(r.isRemidi) || String(r.id).includes('_REMIDI_') || String(r.semester) === 'REMIDI' || String(r.notes || '').includes('تكميلي') || String(r.notes || '').includes('Remidi'),
@@ -884,9 +907,50 @@ export const getClassEnrollments = async (classId: string) => {
 
 // --- WRITERS ---
 
+const postSaveGradesWithColumnFallback = async (recordsToSave: GradeRecord[]): Promise<void> => {
+  try {
+    await postData('SAVE_GRADES', recordsToSave);
+  } catch (err: any) {
+    const msg = String(err?.message || err || '');
+    // Fallback jika baris judul (Row 1) di sheet 'grades' masih memiliki 11 kolom sehingga update gagal di GAS lama
+    if (msg.includes('11') || msg.includes('10') || msg.includes('columns') || msg.includes('列数')) {
+      const targetEnrollmentIds = Array.from(new Set(recordsToSave.map(r => r.enrollmentId)));
+      const incomingMap = new Map(recordsToSave.map(r => [`${r.enrollmentId}_${r.classSubjectId}`, r]));
+
+      // Kumpulkan seluruh baris nilai milik enrollmentId terkait (gabungan data lama + data yang baru diedit)
+      const combinedForEnrollments = new Map<string, GradeRecord>();
+      for (const existing of GRADES) {
+        if (targetEnrollmentIds.includes(existing.enrollmentId)) {
+          combinedForEnrollments.set(`${existing.enrollmentId}_${existing.classSubjectId}`, existing);
+        }
+      }
+      for (const [k, rec] of incomingMap.entries()) {
+        combinedForEnrollments.set(k, rec);
+      }
+
+      // Hapus baris lama untuk enrollmentId tersebut via DELETE_GENERIC
+      for (const enrId of targetEnrollmentIds) {
+        const countInGrades = GRADES.filter(g => g.enrollmentId === enrId).length || 1;
+        for (let i = 0; i < countInGrades; i++) {
+          try {
+            await postData('DELETE_GENERIC', { sheet: 'grades', id: enrId });
+          } catch (delErr) {
+            break;
+          }
+        }
+      }
+
+      // Simpan ulang sebagai baris baru (10 kolom) sehingga lolos di GAS
+      await postData('SAVE_GRADES', Array.from(combinedForEnrollments.values()));
+    } else {
+      throw err;
+    }
+  }
+};
+
 export const saveGrades = async (newGrades: GradeRecord[]): Promise<void> => {
   // Direct Server Update & Reload
-  await postData('SAVE_GRADES', newGrades);
+  await postSaveGradesWithColumnFallback(newGrades);
   await reloadSpecificData(['grades']);
 };
 
@@ -1007,7 +1071,7 @@ export const saveSubjectSemesterGrades = async (
   });
 
   // 1. Post langsung ke backend Google Apps Script dan tunggu hingga sukses tersimpan di Google Sheets
-  await postData('SAVE_GRADES', mergedRecords);
+  await postSaveGradesWithColumnFallback(mergedRecords);
 
   // 2. Jika ada permohonan edit aktif yang APPROVED untuk semester ini, update semuanya ke COMPLETED
   const activeReqs = GRADE_EDIT_REQUESTS.filter(r => 

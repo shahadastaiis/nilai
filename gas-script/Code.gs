@@ -378,7 +378,22 @@ function handleSaveGrades(gradesArray) {
 
   // Tulis pembaruan dalam 1 kali operasi batch (20x lebih cepat dibandingkan per-baris)
   if (hasUpdatedExisting && data.length > 1) {
-    sheet.getRange(1, 1, data.length, 10).setValues(data);
+    const standardHeaders = [
+      'enrollmentId', 'classSubjectId', 
+      'sem1_uts', 'sem1_uas', 'sem1_input_type', 'sem1_submitted', 
+      'sem2_uts', 'sem2_uas', 'sem2_input_type', 'sem2_submitted'
+    ];
+    const hadExtraCols = data[0] && data[0].length > 10;
+    const normalizedData = data.map(function(row, idx) {
+      if (idx === 0) return standardHeaders;
+      const r = row.slice(0, 10);
+      while (r.length < 10) r.push('');
+      return r;
+    });
+    if (hadExtraCols) {
+      sheet.getRange(1, 11, data.length, data[0].length - 10).clearContent();
+    }
+    sheet.getRange(1, 1, normalizedData.length, 10).setValues(normalizedData);
   }
 
   if (rowsToAppend.length > 0) {
@@ -404,7 +419,9 @@ function handleCreateGeneric(payload) {
   });
   
   if (rows.length > 0) {
-    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
+    const targetRange = sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length);
+    targetRange.setNumberFormat('@');
+    targetRange.setValues(rows);
   }
   
   updateMetadataTimestamp(payload.sheet);
@@ -512,7 +529,9 @@ function handleChangePassword(payload) {
   const data = sheet.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
     if (String(data[i][0]).trim().toLowerCase() === String(payload.id).trim().toLowerCase()) {
-      sheet.getRange(i + 1, 2).setValue(String(payload.password).trim());
+      const passCell = sheet.getRange(i + 1, 2);
+      passCell.setNumberFormat('@');
+      passCell.setValue(String(payload.password).trim());
       updateMetadataTimestamp('users');
       return jsonResponse({ success: true });
     }
@@ -538,7 +557,9 @@ function handleUpdateUser(payload) {
       if (payload.role !== undefined) data[i][roleIdx] = String(payload.role).trim().toUpperCase();
       if (payload.gender !== undefined) data[i][genderIdx] = String(payload.gender).trim().toUpperCase();
       if (payload.status !== undefined) data[i][statusIdx] = String(payload.status).trim().toUpperCase();
-      sheet.getRange(i + 1, 1, 1, data[i].length).setValues([data[i]]);
+      const rowRange = sheet.getRange(i + 1, 1, 1, data[i].length);
+      sheet.getRange(i + 1, 1, 1, 2).setNumberFormat('@');
+      rowRange.setValues([data[i]]);
       updateMetadataTimestamp('users');
       return jsonResponse({ success: true });
     }
@@ -566,7 +587,9 @@ function handleBulkCreateUsers(usersArray) {
   });
   
   if (rows.length > 0) {
-    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, 6).setValues(rows);
+    const startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, rows.length, 2).setNumberFormat('@');
+    sheet.getRange(startRow, 1, rows.length, 6).setValues(rows);
   }
   
   updateMetadataTimestamp('users');
@@ -584,17 +607,19 @@ function handleSubmitEditRequest(payload) {
     ]);
   }
   
-  sheet.appendRow([
-    payload.id,
-    payload.classSubjectId,
-    payload.lecturerId,
-    payload.academicYearId,
+  const nextRow = sheet.getLastRow() + 1;
+  sheet.getRange(nextRow, 1, 1, 4).setNumberFormat('@');
+  sheet.getRange(nextRow, 1, 1, 9).setValues([[
+    String(payload.id || ''),
+    String(payload.classSubjectId || ''),
+    String(payload.lecturerId || ''),
+    String(payload.academicYearId || ''),
     payload.semester,
     payload.status || 'PENDING',
     payload.requestedAt || new Date().toISOString(),
     payload.respondedAt || '',
     payload.notes || ''
-  ]);
+  ]]);
   
   updateMetadataTimestamp('grade_edit_requests');
   return jsonResponse({ success: true, id: payload.id });
