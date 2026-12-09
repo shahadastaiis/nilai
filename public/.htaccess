@@ -2,10 +2,13 @@
   RewriteEngine On
   RewriteBase /
 
+  # Lindungi file penyimpanan cache internal agar hanya bisa diakses oleh api-cache.php
+  RewriteRule ^\.siakad_cache_store\.json$ - [F,L]
+
   # Jangan rewrite file index.html itu sendiri
   RewriteRule ^index\.html$ - [L]
 
-  # Jika file atau folder fisik ada (seperti /assets/*), sajikan langsung
+  # Jika file atau folder fisik ada (seperti /api-cache.php, /deploy.php, /assets/*), sajikan langsung
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
 

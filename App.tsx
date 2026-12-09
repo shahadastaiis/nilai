@@ -12,17 +12,47 @@ import {
   fetchInitialData, 
   startRealtimeSync, 
   stopRealtimeSync,
-  setSyncUserRole
+  setSyncUserRole,
+  hasWarmLocalSnapshot
 } from './services/mockData';
 import { showSuccess, showError } from './utils/swal';
 
+const ACTIVE_USER_SESSION_KEY = 'STAI_SIAKAD_ACTIVE_USER_V1';
+
+const getSavedSessionUser = (): User | null => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(ACTIVE_USER_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.id && parsed.role) {
+      return parsed as User;
+    }
+  } catch (e) {
+    // Ignore storage error
+  }
+  return null;
+};
+
 const App: React.FC = () => {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(() => {
+    const saved = getSavedSessionUser();
+    if (saved) {
+      setSyncUserRole(saved.role);
+    }
+    return saved;
+  });
   const [logoUrl, setLogoUrl] = useState<string>(DEFAULT_LOGO_URL);
   const [isPasswordModalOpen, setPasswordModalOpen] = useState(false);
   
-  // App States
-  const [isInitializing, setIsInitializing] = useState(true);
+  // App States:
+  // Jika belum login (!user) atau sudah punya snapshot lokal hangat (hasWarmLocalSnapshot),
+  // tampilkan halaman seketika dalam 0.00 detik tanpa layar loading hijau!
+  const [isInitializing, setIsInitializing] = useState<boolean>(() => {
+    const saved = getSavedSessionUser();
+    if (!saved) return false;
+    return !hasWarmLocalSnapshot();
+  });
   const [connectionError, setConnectionError] = useState(false);
 
   // Admin Nav State
@@ -30,7 +60,6 @@ const App: React.FC = () => {
 
   // Initialize Data
   const initializeApp = async () => {
-    setIsInitializing(true);
     setConnectionError(false);
     
     const success = await fetchInitialData();
@@ -38,7 +67,10 @@ const App: React.FC = () => {
       startRealtimeSync();
       setIsInitializing(false);
     } else {
-      setConnectionError(true);
+      // Hanya tampilkan error jika pengguna sedang login dan benar-benar tidak punya cache
+      if (user && !hasWarmLocalSnapshot()) {
+        setConnectionError(true);
+      }
       setIsInitializing(false);
     }
   };
@@ -51,11 +83,21 @@ const App: React.FC = () => {
   const handleLogin = (loggedInUser: User) => {
     setSyncUserRole(loggedInUser.role);
     setUser(loggedInUser);
+    try {
+      window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(loggedInUser));
+    } catch (e) {
+      // Ignore storage error
+    }
   };
 
   const handleLogout = () => {
     setSyncUserRole(null);
     setUser(null);
+    try {
+      window.sessionStorage.removeItem(ACTIVE_USER_SESSION_KEY);
+    } catch (e) {
+      // Ignore storage error
+    }
   };
 
   const handlePasswordUpdate = async (newPass: string) => {

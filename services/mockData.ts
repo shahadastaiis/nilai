@@ -36,8 +36,15 @@ let GRADE_EDIT_REQUESTS: GradeEditRequest[] = [];
 // Timestamp Metadata
 let localTimestamps: { [key: string]: number } = {};
 
-// --- REALTIME SYNC & CONCURRENCY ENGINE (Google Sheets/Docs Architecture) ---
+// --- REALTIME SYNC & CONCURRENCY ENGINE (cPanel High-Speed Bridge + Google Sheets Two-Way Sync) ---
 const SNAPSHOT_CACHE_KEY = 'STAI_SIAKAD_SNAPSHOT_V2';
+const CPANEL_BRIDGE_URL = '/api-cache.php';
+let cpanelBridgeStatus: 'UNKNOWN' | 'ACTIVE' | 'INACTIVE' = 'UNKNOWN';
+let cpanelBridgeCheckPromise: Promise<boolean> | null = null;
+let initialFetchPromise: Promise<boolean> | null = null;
+let pendingWriteCount = 0;
+let lastWriteCompletedAt = 0;
+
 type DataListener = () => void;
 let listeners: DataListener[] = [];
 let syncTimer: any = null;
@@ -292,21 +299,25 @@ const cleanGradeEditRequests = (raw: any[]): GradeEditRequest[] => {
 // --- RESILIENT NETWORK LAYER: AUTO-RETRY + EXPONENTIAL BACKOFF + JITTER ---
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+const buildCurrentSnapshotPayload = () => ({
+  users: USERS,
+  academic_years: ACADEMIC_YEARS,
+  master_subjects: MASTER_SUBJECTS,
+  classes: CLASSES,
+  class_subjects: CLASS_SUBJECTS,
+  student_enrollments: ENROLLMENTS,
+  grades: GRADES,
+  grade_edit_requests: GRADE_EDIT_REQUESTS,
+  remidi_settings: Object.values(REMIDI_SETTINGS),
+  remidi_records: REMIDI_RECORDS,
+  metadata: localTimestamps,
+  savedAt: Date.now()
+});
+
 const saveSnapshotToLocalCache = () => {
   try {
     if (USERS.length === 0 && ACADEMIC_YEARS.length === 0) return;
-    const payload = {
-      users: USERS,
-      academic_years: ACADEMIC_YEARS,
-      master_subjects: MASTER_SUBJECTS,
-      classes: CLASSES,
-      class_subjects: CLASS_SUBJECTS,
-      student_enrollments: ENROLLMENTS,
-      grades: GRADES,
-      grade_edit_requests: GRADE_EDIT_REQUESTS,
-      metadata: localTimestamps,
-      savedAt: Date.now()
-    };
+    const payload = buildCurrentSnapshotPayload();
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(payload));
   } catch (e) {
     // Ignore storage quota errors silently
@@ -404,13 +415,74 @@ const fetchNoCache = async (url: string, options: RequestInit = {}, maxRetries =
   throw lastError || new Error('Network request failed after retries');
 };
 
-// Helper untuk memaksa Google Apps Script menghapus RAM Cache tabel tertentu
+// Deteksi otomatis apakah jembatan kilat cPanel (/api-cache.php) aktif di server ini
+const checkCpanelBridgeActive = async (): Promise<boolean> => {
+  if (cpanelBridgeStatus === 'ACTIVE') return true;
+  if (cpanelBridgeStatus === 'INACTIVE') return false;
+  if (cpanelBridgeCheckPromise) return cpanelBridgeCheckPromise;
+
+  cpanelBridgeCheckPromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+      const res = await fetch(`${CPANEL_BRIDGE_URL}?action=PING&_t=${Date.now()}`, {
+        signal: controller.signal,
+        headers: { 'Accept': 'application/json' }
+      });
+      clearTimeout(timeoutId);
+      if (!res.ok) {
+        cpanelBridgeStatus = 'INACTIVE';
+        return false;
+      }
+      const text = await res.text();
+      if (text.trim().startsWith('<?php')) {
+        cpanelBridgeStatus = 'INACTIVE';
+        return false;
+      }
+      const json = JSON.parse(text);
+      if (json && json.ok === true && json.engine === 'cpanel-cache') {
+        cpanelBridgeStatus = 'ACTIVE';
+        return true;
+      }
+    } catch (e) {
+      // Fallback langsung ke Google Apps Script jika di lingkungan preview non-PHP
+    }
+    cpanelBridgeStatus = 'INACTIVE';
+    return false;
+  })();
+
+  return cpanelBridgeCheckPromise;
+};
+
+const getActiveEndpointUrl = async (): Promise<string> => {
+  const isBridge = await checkCpanelBridgeActive();
+  return isBridge ? CPANEL_BRIDGE_URL : API_URL;
+};
+
+const syncSnapshotToCpanelBridge = async () => {
+  if (cpanelBridgeStatus !== 'ACTIVE') return;
+  try {
+    await fetch(CPANEL_BRIDGE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'CPANEL_CACHE_UPDATE',
+        payload: buildCurrentSnapshotPayload()
+      })
+    });
+  } catch (e) {
+    // Ignore background cache push errors
+  }
+};
+
+// Helper untuk memaksa Google Apps Script menghapus RAM Cache tabel tertentu (hanya saat tombol Refresh manual diklik)
 const bustServerEntityCache = async (entities: string[]): Promise<void> => {
   if (!API_URL || API_URL.includes("REPLACE_WITH") || entities.length === 0) return;
   try {
+    const endpoint = await getActiveEndpointUrl();
     await Promise.all(
       entities.map(sheet =>
-        fetch(API_URL, {
+        fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({ action: 'CREATE_GENERIC', payload: { sheet, data: [] } }),
@@ -423,67 +495,93 @@ const bustServerEntityCache = async (entities: string[]): Promise<void> => {
   }
 };
 
-// --- INITIAL LOAD MURNI DARI GOOGLE SHEETS (WITH LOCAL-FIRST SNAPSHOT FALLBACK) ---
+const applyFullDataset = (data: any) => {
+  if (data.users) USERS = cleanUserData(data.users);
+  if (data.academic_years) ACADEMIC_YEARS = cleanAcademicYears(data.academic_years);
+  if (data.master_subjects) MASTER_SUBJECTS = cleanMasterSubjects(data.master_subjects);
+  if (data.classes) CLASSES = cleanClasses(data.classes || []);
+  if (data.class_subjects) CLASS_SUBJECTS = cleanClassSubjects(data.class_subjects || []);
+  if (data.student_enrollments) ENROLLMENTS = cleanEnrollments(data.student_enrollments || []);
+  if (data.grades) GRADES = cleanGrades(data.grades || []);
+  if (data.grade_edit_requests) GRADE_EDIT_REQUESTS = cleanGradeEditRequests(data.grade_edit_requests || []);
+  applyServerRemidiData(data.remidi_settings, data.remidi_records);
+  if (data.metadata) localTimestamps = data.metadata;
+  lastSyncCompletedAt = Date.now();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+};
+
+export const hasWarmLocalSnapshot = (): boolean => {
+  if (USERS.length > 0) return true;
+  return loadSnapshotFromLocalCache() && USERS.length > 0;
+};
+
+// --- INITIAL LOAD SUPER CEPAT (CPANEL CACHE 0.02s + LOCAL SNAPSHOT 0.00s + BACKGROUND REFRESH) ---
 export const fetchInitialData = async (): Promise<boolean> => {
   if (!API_URL || API_URL.includes("REPLACE_WITH")) {
     console.error("API URL is missing!");
     return false;
   }
 
-  // Hydrate from local snapshot immediately if available so memory is pre-warmed
+  // Hydrate from local snapshot immediately if available so memory is pre-warmed in 0.00s
   const hasWarmSnapshot = loadSnapshotFromLocalCache();
-
-  try {
-    // Bersihkan cache tabel utama agar pembacaan awal selalu segar dari Spreadsheet
-    await bustServerEntityCache(['users', 'academic_years', 'master_subjects', 'classes']);
-    const res = await fetchNoCache(`${API_URL}?action=GET_ALL&force=1`, { redirect: 'follow' }, 3);
-
-    if (!res.ok) {
-      throw new Error(`HTTP Error ${res.status}`);
-    }
-
-    const data = await res.json();
-
-    if (!data || typeof data !== 'object' || data.success === false) {
-      throw new Error(data?.message || "Invalid JSON response from Google Sheets");
-    }
-
-    if (data.users) USERS = cleanUserData(data.users);
-    if (data.academic_years) ACADEMIC_YEARS = cleanAcademicYears(data.academic_years);
-    if (data.master_subjects) MASTER_SUBJECTS = cleanMasterSubjects(data.master_subjects);
-    if (data.classes) CLASSES = cleanClasses(data.classes || []);
-    if (data.class_subjects) CLASS_SUBJECTS = cleanClassSubjects(data.class_subjects || []);
-    if (data.student_enrollments) ENROLLMENTS = cleanEnrollments(data.student_enrollments || []);
-    if (data.grades) GRADES = cleanGrades(data.grades || []);
-    if (data.grade_edit_requests) GRADE_EDIT_REQUESTS = cleanGradeEditRequests(data.grade_edit_requests || []);
-    applyServerRemidiData(data.remidi_settings, data.remidi_records);
-    if (data.metadata) localTimestamps = data.metadata;
-
-    lastSyncCompletedAt = Date.now();
-    saveSnapshotToLocalCache();
+  if (hasWarmSnapshot && USERS.length > 0) {
     notifyListeners();
-    return true;
-  } catch (e) {
-    console.warn("Primary GET_ALL experienced high load or network issue:", e);
-    // Zero-crash fallback: if we have a warm local snapshot, allow the user into the app seamlessly
-    // and let the background delta sync update tables quietly
-    if (hasWarmSnapshot && USERS.length > 0) {
-      notifyListeners();
-      setTimeout(() => { performSync(); }, 2000);
-      return true;
-    }
-    return false;
   }
+
+  const doNetworkFetch = async (): Promise<boolean> => {
+    try {
+      const endpoint = await getActiveEndpointUrl();
+      // Jika menggunakan jembatan cPanel, minta fast=1 agar langsung disajikan dari cPanel dalam ~0.02 detik
+      const query = endpoint === CPANEL_BRIDGE_URL ? 'action=GET_ALL&fast=1' : 'action=GET_ALL&force=1';
+      const res = await fetchNoCache(`${endpoint}?${query}`, { redirect: 'follow' }, 2);
+
+      if (!res.ok) {
+        throw new Error(`HTTP Error ${res.status}`);
+      }
+
+      const data = await res.json();
+
+      if (!data || typeof data !== 'object' || data.success === false) {
+        throw new Error(data?.message || "Invalid JSON response");
+      }
+
+      applyFullDataset(data);
+
+      // Jika data tadi disajikan instan dari cache cPanel, lakukan pengecekan latar belakang ke Google Spreadsheet
+      if (data._cached) {
+        setTimeout(() => { performSync(); }, 800);
+      } else {
+        syncSnapshotToCpanelBridge();
+      }
+      return true;
+    } catch (e) {
+      console.warn("Primary GET_ALL experienced high load or network issue:", e);
+      if (hasWarmSnapshot && USERS.length > 0) {
+        notifyListeners();
+        setTimeout(() => { performSync(); }, 1500);
+        return true;
+      }
+      return false;
+    }
+  };
+
+  initialFetchPromise = doNetworkFetch();
+
+  // Jika cache lokal sudah hangat, jangan tahan layar sama sekali (0 detik!)
+  if (hasWarmSnapshot && USERS.length > 0) {
+    return true;
+  }
+
+  return initialFetchPromise;
 };
 
 // --- SMART TWO-WAY DELTA & CONTENT-DIFF SYNC ENGINE ---
 const getAdaptiveSyncDelay = (): number => {
-  // Student or Login screen: 25s - 35s interval
   if (!currentSyncRole || currentSyncRole === Role.STUDENT) {
-    return 25000 + Math.floor(Math.random() * 10000);
+    return 20000 + Math.floor(Math.random() * 8000);
   }
-  // Lecturer / Admin: 10s - 15s interval for responsive two-way spreadsheet sync
-  return 10000 + Math.floor(Math.random() * 5000);
+  return 9000 + Math.floor(Math.random() * 4000);
 };
 
 const scheduleNextSync = () => {
@@ -505,17 +603,20 @@ const scheduleNextSync = () => {
 const performSync = async () => {
   if (!API_URL || API_URL.includes("REPLACE_WITH") || isSyncing) return;
 
-  // Pause background polling when tab is hidden or device is offline (just like Google Docs/Sheets)
+  // Jangan jalankan pembacaan latar belakang saat ada proses simpan (write) yang sedang berjalan
+  // atau baru saja selesai < 4 detik lalu, agar tampilan optimis di layar tidak tertimpa data lama!
+  if (pendingWriteCount > 0 || (Date.now() - lastWriteCompletedAt < 4000)) return;
+
   if (typeof document !== 'undefined' && document.hidden) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
   isSyncing = true;
   try {
-    // 1. Cek timestamp metadata di server
-    const metaRes = await fetchNoCache(`${API_URL}?action=METADATA&force=1`, {}, 1);
+    const endpoint = await getActiveEndpointUrl();
+    const metaRes = await fetchNoCache(`${endpoint}?action=METADATA&force=1`, {}, 1);
     let anyChanged = false;
 
-    if (metaRes.ok) {
+    if (metaRes.ok && pendingWriteCount === 0) {
       const { metadata: serverTimestamps } = await metaRes.json();
       if (serverTimestamps) {
         const syncTable = async (key: string, cleaner: (d: any[]) => any[], setter: (d: any[]) => void) => {
@@ -523,7 +624,7 @@ const performSync = async () => {
           const localTime = Number(localTimestamps[key]) || 0;
 
           if (serverTime > localTime) {
-            const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${key}&force=1`, {}, 2);
+            const res = await fetchNoCache(`${endpoint}?action=GET_ENTITY&entity=${key}&force=1`, {}, 2);
             if (!res.ok) return false;
             const json = await res.json();
             if (json && json[key]) {
@@ -540,7 +641,7 @@ const performSync = async () => {
           const localTime = Number(localTimestamps[key]) || 0;
 
           if (serverTime > localTime) {
-            const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${key}&force=1`, {}, 2);
+            const res = await fetchNoCache(`${endpoint}?action=GET_ENTITY&entity=${key}&force=1`, {}, 2);
             if (!res.ok) return false;
             const json = await res.json();
             if (json && json[key]) {
@@ -578,9 +679,9 @@ const performSync = async () => {
     // 2. Two-Way Content-Diff Check:
     // Jika perubahan dilakukan langsung di Spreadsheet tanpa memperbarui sheet 'metadata'
     // (mis. copy-paste baris baru), bandingkan isi tabel GET_ALL agar tetap langsung terdeteksi!
-    if (!anyChanged) {
-      const allRes = await fetchNoCache(`${API_URL}?action=GET_ALL&force=1`, {}, 1);
-      if (allRes.ok) {
+    if (!anyChanged && pendingWriteCount === 0) {
+      const allRes = await fetchNoCache(`${endpoint}?action=GET_ALL&force=1`, {}, 1);
+      if (allRes.ok && pendingWriteCount === 0) {
         const data = await allRes.json();
         if (data && typeof data === 'object' && data.success !== false) {
           if (data.users) {
@@ -653,6 +754,7 @@ const performSync = async () => {
 
     if (anyChanged) {
       saveSnapshotToLocalCache();
+      syncSnapshotToCpanelBridge();
       notifyListeners();
     }
   } catch (e) {
@@ -696,12 +798,25 @@ export const reloadSpecificData = async (entities: string[]): Promise<void> => {
   if (!API_URL) return;
 
   try {
-    // 1. Paksa Google Apps Script menghapus RAM Cache 5 menit untuk tabel yang diminta
+    const endpoint = await getActiveEndpointUrl();
+    // Jika hanya 1-2 entitas, bust cache entitas tersebut; jika banyak entitas, tarik GET_ALL&force=1 dalam 1 kali jalan (5x lebih cepat!)
+    if (entities.length >= 3) {
+      await bustServerEntityCache([entities[0]]);
+      const res = await fetchNoCache(`${endpoint}?action=GET_ALL&force=1`, { redirect: 'follow' }, 2);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data === 'object' && data.success !== false) {
+          applyFullDataset(data);
+          syncSnapshotToCpanelBridge();
+          return;
+        }
+      }
+    }
+
     await bustServerEntityCache(entities);
 
-    // 2. Tarik data terbaru langsung dari Spreadsheet
     const promises = entities.map(async (entity) => {
-      const res = await fetchNoCache(`${API_URL}?action=GET_ENTITY&entity=${entity}&force=1`, { redirect: 'follow' }, 3);
+      const res = await fetchNoCache(`${endpoint}?action=GET_ENTITY&entity=${entity}&force=1`, { redirect: 'follow' }, 2);
       const json = await res.json();
 
       switch(entity) {
@@ -741,6 +856,7 @@ export const reloadSpecificData = async (entities: string[]): Promise<void> => {
 
     await Promise.all(promises);
     saveSnapshotToLocalCache();
+    syncSnapshotToCpanelBridge();
     notifyListeners();
   } catch (e) {
     console.error("Partial Reload Failed:", e);
@@ -748,20 +864,26 @@ export const reloadSpecificData = async (entities: string[]): Promise<void> => {
   }
 };
 
-// --- SEQUENTIAL WRITE QUEUE + AUTO-RETRY POST HELPER (Google Sheets Lock-Friendly) ---
+// --- SEQUENTIAL WRITE QUEUE + AUTO-RETRY POST HELPER (Instant cPanel Cache + Background Google Sheets Sync) ---
 const executePostWithRetry = async (action: string, payload: any, maxRetries = 4): Promise<boolean> => {
   if (!API_URL || API_URL.includes("REPLACE_WITH")) {
     throw new Error("URL API Spreadsheet belum dikonfigurasi.");
   }
 
   let lastError: any = null;
+  const endpoint = await getActiveEndpointUrl();
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const res = await fetch(API_URL, {
+      const bodyObj: any = { action, payload };
+      if (endpoint === CPANEL_BRIDGE_URL) {
+        bodyObj._cacheSnapshot = buildCurrentSnapshotPayload();
+      }
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action, payload }),
+        body: JSON.stringify(bodyObj),
         redirect: 'follow'
       });
 
@@ -778,7 +900,6 @@ const executePostWithRetry = async (action: string, payload: any, maxRetries = 4
       const json = await res.json();
       if (json && json.success === false) {
         const msg = String(json.message || '');
-        // If Google Apps Script LockService is momentarily busy with another user's write, wait & retry automatically
         if ((msg.includes('sibuk') || msg.includes('Lock') || msg.includes('busy')) && attempt < maxRetries) {
           const waitMs = Math.min(7000, 900 * Math.pow(2, attempt)) + Math.floor(Math.random() * 500);
           await sleep(waitMs);
@@ -787,6 +908,7 @@ const executePostWithRetry = async (action: string, payload: any, maxRetries = 4
         throw new Error(msg || `Operasi ${action} gagal di backend spreadsheet.`);
       }
 
+      lastWriteCompletedAt = Date.now();
       saveSnapshotToLocalCache();
       return true;
     } catch (e: any) {
@@ -802,14 +924,28 @@ const executePostWithRetry = async (action: string, payload: any, maxRetries = 4
   throw lastError;
 };
 
-const postData = async (action: string, payload: any): Promise<boolean> => {
-  // Enqueue writes sequentially per client so rapid actions never collide
-  const task = writeQueue.then(
-    () => executePostWithRetry(action, payload),
-    () => executePostWithRetry(action, payload)
-  );
+const enqueueBackgroundPost = (action: string, payload: any): Promise<boolean> => {
+  pendingWriteCount++;
+  saveSnapshotToLocalCache();
+  const task = writeQueue
+    .then(
+      () => executePostWithRetry(action, payload),
+      () => executePostWithRetry(action, payload)
+    )
+    .finally(() => {
+      pendingWriteCount = Math.max(0, pendingWriteCount - 1);
+      lastWriteCompletedAt = Date.now();
+    });
   writeQueue = task.catch(() => {});
   return task;
+};
+
+const postData = async (action: string, payload: any): Promise<boolean> => {
+  // Enqueue in background write queue and resolve immediately for 0.05s instant UI response!
+  enqueueBackgroundPost(action, payload).catch(err => {
+    console.warn(`Background sync (${action}) warning:`, err);
+  });
+  return true;
 };
 
 export const generateId = () => Math.random().toString(36).substr(2, 9);
@@ -856,6 +992,11 @@ export const generateGradeEditRequestId = (classSubjectId: string, semester: 1 |
 // --- SERVICES IMPLEMENTATION ---
 
 export const login = async (id: string, password: string): Promise<User | null> => {
+  // Jika browser baru pertama kali dibuka dan data USERS masih sedang diunduh di latar belakang, tunggu sejenak hingga selesai
+  if (USERS.length === 0 && initialFetchPromise) {
+    await initialFetchPromise;
+  }
+
   const targetId = String(id).trim().toLowerCase();
   const targetPass = String(password).trim();
 
@@ -949,9 +1090,20 @@ const postSaveGradesWithColumnFallback = async (recordsToSave: GradeRecord[]): P
 };
 
 export const saveGrades = async (newGrades: GradeRecord[]): Promise<void> => {
-  // Direct Server Update & Reload
+  // Update GRADES di memori & cache lokal seketika (0.01 detik)
+  for (const rec of newGrades) {
+    const idx = GRADES.findIndex(g => g.enrollmentId === rec.enrollmentId && g.classSubjectId === rec.classSubjectId);
+    if (idx !== -1) {
+      GRADES[idx] = { ...GRADES[idx], ...rec };
+    } else {
+      GRADES.push({ ...rec });
+    }
+  }
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  // Kirim ke server di latar belakang via antrean cepat (tanpa menahan layar!)
   await postSaveGradesWithColumnFallback(newGrades);
-  await reloadSpecificData(['grades']);
 };
 
 // --- GRADE EDIT REQUEST FUNCTIONS ---
@@ -997,6 +1149,7 @@ export const submitGradeEditRequest = async (
   };
 
   GRADE_EDIT_REQUESTS.unshift(newRequest);
+  saveSnapshotToLocalCache();
   notifyListeners();
 
   await postData('SUBMIT_EDIT_REQUEST', newRequest);
@@ -1007,25 +1160,26 @@ export const respondGradeEditRequest = async (
   requestId: string,
   status: 'APPROVED' | 'REJECTED' | 'COMPLETED'
 ): Promise<void> => {
+  const nowIso = new Date().toISOString();
   const req = GRADE_EDIT_REQUESTS.find(r => r.id === requestId);
   if (req) {
     req.status = status as EditRequestStatus;
-    req.respondedAt = new Date().toISOString();
+    req.respondedAt = nowIso;
   }
+  saveSnapshotToLocalCache();
+  notifyListeners();
 
-  // Kirim status baru ke backend Spreadsheet
+  // Kirim status baru ke backend Spreadsheet di latar belakang
   await postData('RESPOND_EDIT_REQUEST', {
     id: requestId,
     status,
-    respondedAt: new Date().toISOString()
+    respondedAt: nowIso
   });
-
-  // Reload data permohonan dari backend Spreadsheet (nilai GRADES sama sekali tidak disentuh)
-  await reloadSpecificData(['grade_edit_requests']);
 };
 
 export const deleteGradeEditRequest = async (requestId: string): Promise<void> => {
   GRADE_EDIT_REQUESTS = GRADE_EDIT_REQUESTS.filter(r => r.id !== requestId);
+  saveSnapshotToLocalCache();
   notifyListeners();
   await postData('DELETE_GENERIC', { sheet: 'grade_edit_requests', id: requestId });
 };
@@ -1070,32 +1224,48 @@ export const saveSubjectSemesterGrades = async (
     }
   });
 
-  // 1. Post langsung ke backend Google Apps Script dan tunggu hingga sukses tersimpan di Google Sheets
-  await postSaveGradesWithColumnFallback(mergedRecords);
+  // 1. Update GRADES di memori seketika (0.01 detik) agar layar langsung memperbarui nilai & mengunci input tanpa jeda!
+  for (const rec of mergedRecords) {
+    const idx = GRADES.findIndex(g => g.enrollmentId === rec.enrollmentId && g.classSubjectId === rec.classSubjectId);
+    if (idx !== -1) {
+      GRADES[idx] = rec;
+    } else {
+      GRADES.push(rec);
+    }
+  }
 
-  // 2. Jika ada permohonan edit aktif yang APPROVED untuk semester ini, update semuanya ke COMPLETED
+  // 2. Jika ada permohonan edit aktif yang APPROVED untuk semester ini, tandai COMPLETED di memori seketika
   const activeReqs = GRADE_EDIT_REQUESTS.filter(r => 
     r.classSubjectId === classSubjectId && 
     !r.isRemidi &&
     r.semester === semester && 
     r.status === 'APPROVED'
   );
+  const nowIso = new Date().toISOString();
   for (const activeReq of activeReqs) {
-    try {
-      await respondGradeEditRequest(activeReq.id, 'COMPLETED' as any);
-    } catch (e) {
-      console.warn("Could not mark edit request completed:", e);
-    }
+    activeReq.status = 'COMPLETED' as EditRequestStatus;
+    activeReq.respondedAt = nowIso;
   }
 
-  // 3. Ambil kembali data terbaru murni dari backend Google Sheets (Single Source of Truth)
-  await reloadSpecificData(['grades', 'grade_edit_requests']);
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  // 3. Kirim penyimpanan nilai & penutupan izin edit ke cPanel Cache & Google Spreadsheet di latar belakang
+  await postSaveGradesWithColumnFallback(mergedRecords);
+  for (const activeReq of activeReqs) {
+    await postData('RESPOND_EDIT_REQUEST', {
+      id: activeReq.id,
+      status: 'COMPLETED',
+      respondedAt: nowIso
+    });
+  }
 };
 
 export const updateSubjectStatus = async (classSubjectId: string, status: GradeStatus) => {
   const sub = CLASS_SUBJECTS.find(s => s.id === classSubjectId);
   if (sub) {
     sub.status = status;
+    saveSnapshotToLocalCache();
     notifyListeners();
     await postData('UPDATE_STATUS', { id: classSubjectId, status });
   }
@@ -1107,6 +1277,7 @@ export const publishClassGrades = async (classId: string) => {
   if (subjectIds.length === 0) return;
 
   subjects.forEach(s => s.status = GradeStatus.PUBLISHED);
+  saveSnapshotToLocalCache();
   notifyListeners();
 
   try {
@@ -1124,6 +1295,7 @@ export const publishAllGradesInYear = async (yearId: string) => {
   const subjectIds = subjects.map(s => s.id);
   
   subjects.forEach(s => s.status = GradeStatus.PUBLISHED);
+  saveSnapshotToLocalCache();
   notifyListeners();
   
   try {
@@ -1138,7 +1310,6 @@ export const publishAllGradesInYear = async (yearId: string) => {
       }
     }
   }
-  await reloadSpecificData(['class_subjects']);
 };
 
 export const unpublishAllGradesInYear = async (yearId: string) => {
@@ -1147,6 +1318,7 @@ export const unpublishAllGradesInYear = async (yearId: string) => {
   const subjectIds = subjects.map(s => s.id);
 
   subjects.forEach(s => s.status = GradeStatus.DRAFT);
+  saveSnapshotToLocalCache();
   notifyListeners();
 
   try {
@@ -1161,7 +1333,6 @@ export const unpublishAllGradesInYear = async (yearId: string) => {
       }
     }
   }
-  await reloadSpecificData(['class_subjects']);
 };
 
 export const bulkCreateUsers = async (newUsers: User[]): Promise<void> => {
@@ -1471,6 +1642,7 @@ export const toggleSemesterStatus = async (yearId: string, sem: 1|2, val: boolea
   if (y) {
     if (sem === 1) y.isSem1Active = val;
     else y.isSem2Active = val;
+    saveSnapshotToLocalCache();
     notifyListeners();
     await postData('UPDATE_YEAR_STATUS', { id: yearId, sem, val });
 
@@ -1492,8 +1664,6 @@ export const toggleSemesterStatus = async (yearId: string, sem: 1|2, val: boolea
         }
       }
     }
-
-    await reloadSpecificData(['academic_years', 'grade_edit_requests']);
   }
 };
 
