@@ -23,17 +23,27 @@ export default defineConfig({
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
       output: {
-        entryFileNames: 'assets/[name]-[hash].js',
+        // Simpan entry & chunk di assets/chunks/ agar tidak pernah terhapus oleh
+        // pembersihan batch deploy.php pada folder assets/ level atas di cPanel
+        entryFileNames: 'assets/chunks/[name]-[hash].js',
         chunkFileNames: 'assets/chunks/[name]-[hash].js',
-        assetFileNames: 'assets/[name]-[hash].[ext]',
+        assetFileNames: 'assets/chunks/[name]-[hash].[ext]',
         manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (id.includes('exceljs')) return 'vendor-exceljs';
-            if (id.includes('xlsx')) return 'vendor-xlsx';
-            if (id.includes('jspdf') || id.includes('html2canvas')) return 'vendor-pdf';
-            if (id.includes('sweetalert2')) return 'vendor-swal';
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('node_modules')) {
+            if (normalized.includes('exceljs')) return 'vendor-exceljs';
+            if (normalized.includes('xlsx')) return 'vendor-xlsx';
+            if (normalized.includes('jspdf') || normalized.includes('html2canvas')) return 'vendor-pdf';
+            if (normalized.includes('sweetalert2')) return 'vendor-swal';
             return 'vendor-core';
           }
+          // Pisahkan aset base64 & modul besar agar ukuran setiap file jauh di bawah batas 2MB upload cPanel
+          if (normalized.includes('/utils/examKopDataUri')) return 'app-exam-kop';
+          if (normalized.includes('/utils/uthmanicFontDataUri')) return 'app-exam-font';
+          if (normalized.includes('/components/ExamQuestionManager') || normalized.includes('/utils/examWordHelper')) {
+            return 'app-exam-module';
+          }
+          if (normalized.includes('/components/AdminDashboard')) return 'app-admin-module';
         }
       }
     }

@@ -88,14 +88,17 @@ if (!is_array($data) || !isset($data['files']) || !is_array($data['files'])) {
 
 $baseDir = __DIR__;
 
-// Bersihkan file bundle lama di folder assets agar tidak menumpuk
-$assetsDir = $baseDir . DIRECTORY_SEPARATOR . 'assets';
-if (is_dir($assetsDir)) {
-    foreach (scandir($assetsDir) as $item) {
-        if ($item === '.' || $item === '..') continue;
-        $fullPath = $assetsDir . DIRECTORY_SEPARATOR . $item;
-        if (is_file($fullPath)) {
-            @unlink($fullPath);
+// Bersihkan file bundle lama di folder assets hanya pada batch pertama (clean=1)
+$shouldClean = isset($_POST['clean']) && $_POST['clean'] === '1';
+if ($shouldClean) {
+    $assetsDir = $baseDir . DIRECTORY_SEPARATOR . 'assets';
+    if (is_dir($assetsDir)) {
+        foreach (scandir($assetsDir) as $item) {
+            if ($item === '.' || $item === '..') continue;
+            $fullPath = $assetsDir . DIRECTORY_SEPARATOR . $item;
+            if (is_file($fullPath)) {
+                @unlink($fullPath);
+            }
         }
     }
 }
