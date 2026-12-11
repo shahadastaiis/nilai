@@ -12,7 +12,8 @@ import {
   getRemidiSettings,
   getLecturerRemidiRecords,
   bulkSaveRemidiScores,
-  generateLecturerSubjectPdf
+  generateLecturerSubjectPdf,
+  resolveAdminWhatsAppNumber
 } from '../services/mockData';
 import { showSuccess, showError, confirmAction } from '../utils/swal';
 import { LecturerExamEditor } from './ExamQuestionManager';
@@ -230,6 +231,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
   const [remidiScores, setRemidiScores] = useState<{ [id: string]: string }>({});
   const [remidiSettings, setRemidiSettings] = useState<RemidiSettings>({ academicYearId: '', isInputOpen: false, isPublished: false });
   const [savingRemidi, setSavingRemidi] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
 
   const openEditRequestModal = () => {
     setWhatsappClicked(false);
@@ -271,6 +273,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
     loadMetadata();
 
     const unsubscribe = subscribeToData(() => {
+      setDataVersion(v => v + 1);
       loadMetadata();
     });
     return () => unsubscribe();
@@ -317,7 +320,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
   const handleReload = async () => {
     setReloading(true);
     try {
-      await reloadSpecificData(['class_subjects', 'student_enrollments', 'grades', 'classes', 'grade_edit_requests', 'academic_years']);
+      await reloadSpecificData(['class_subjects', 'student_enrollments', 'grades', 'classes', 'grade_edit_requests', 'academic_years', 'remidi_records', 'admin_whatsapp']);
       if (selectedSubject) {
         const freshData = await getClassStudents(selectedSubject.id);
         setStudentsData(freshData);
@@ -741,15 +744,20 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
   };
 
   const whatsappUrl = useMemo(() => {
+    const targetGender: 'MALE' | 'FEMALE' = selectedSubject
+      ? (String(selectedSubject.classId || '').endsWith('_F') || String(selectedSubject.className || '').includes('بنات') ? 'FEMALE' : 'MALE')
+      : (user.gender === 'FEMALE' ? 'FEMALE' : 'MALE');
+    const adminPhone = resolveAdminWhatsAppNumber('GRADE', targetGender);
+
     if (!selectedSubject) {
       const defaultText = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\nأرجو المساعدة بخصوص نظام رصد الدرجات.`;
-      return `https://wa.me/6282116031348?text=${encodeURIComponent(defaultText)}`;
+      return `https://wa.me/${adminPhone}?text=${encodeURIComponent(defaultText)}`;
     }
 
     if (activeTab === 'remidi') {
       const reasonText = requestNotes.trim() ? `\n- السبب: ${requestNotes.trim()}` : '';
       const text = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\n\nالمحاضر: ${user.name} (${user.id})\nأرجو التكرم بالموافقة على فتح تعديل درجات التكميلي:\n- المقرر: ${selectedSubject.subjectName}\n- الفصل: ${selectedSubject.className}\n- العام الدراسي: ${currentYearConfig?.name || selectedYear}${reasonText}\n\nوجزاكم الله خيراً.`;
-      return `https://wa.me/6282116031348?text=${encodeURIComponent(text)}`;
+      return `https://wa.me/${adminPhone}?text=${encodeURIComponent(text)}`;
     }
 
     const semName = currentSem === 1 ? 'الفصل الأول' : 'الفصل الثاني';
@@ -757,8 +765,8 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
     const text = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\n\nالمحاضر: ${user.name} (${user.id})\nأرجو التكرم بالموافقة على فتح تعديل درجات الطلاب:\n- المقرر: ${selectedSubject.subjectName}\n- الفصل: ${selectedSubject.className}\n- الفصل الدراسي: ${semName}\n- العام الدراسي: ${currentYearConfig?.name || selectedYear}${reasonText}\n\nوجزاكم الله خيراً.`;
 
-    return `https://wa.me/6282116031348?text=${encodeURIComponent(text)}`;
-  }, [selectedSubject, activeTab, currentSem, user.name, user.id, currentYearConfig, selectedYear, requestNotes]);
+    return `https://wa.me/${adminPhone}?text=${encodeURIComponent(text)}`;
+  }, [selectedSubject, activeTab, currentSem, user.name, user.id, user.gender, currentYearConfig, selectedYear, requestNotes, dataVersion]);
 
   const TabButton = ({ id, label }: { id: TabType, label: string }) => (
     <button 

@@ -4,7 +4,7 @@ import {
   GradeRecord, StudentGradeView, ClassRecapRow, ClassRemidiRecapRow, GradeInputType,
   GradeEditRequest, EditRequestStatus, RemidiRecord, RemidiSettings,
   AcademicHistoryYearColumn, AcademicHistorySubjectCell, AcademicHistorySubjectRow, StudentAcademicHistory,
-  ExamPeriodType, ExamPaperStatus, ExamPoetryVerse, ExamQuestionItem, ExamPaperRecord, ExamSettings
+  ExamPeriodType, ExamPaperStatus, ExamEditRequestStatus, ExamPoetryVerse, ExamQuestionItem, ExamPaperRecord, ExamSettings, AdminWhatsAppSettings
 } from '../types';
 
 // ============================================================================
@@ -350,6 +350,7 @@ const buildCurrentSnapshotPayload = () => ({
   remidi_records: REMIDI_RECORDS,
   exam_settings: Object.values(EXAM_SETTINGS),
   exam_questions: EXAM_PAPERS,
+  admin_whatsapp: buildAdminWhatsAppSheetRows(ADMIN_WA_SETTINGS),
   metadata: localTimestamps,
   savedAt: Date.now()
 });
@@ -380,6 +381,9 @@ const loadSnapshotFromLocalCache = (): boolean => {
     if (data.student_enrollments) ENROLLMENTS = cleanEnrollments(data.student_enrollments);
     if (data.grades) GRADES = cleanGrades(data.grades);
     if (data.grade_edit_requests) GRADE_EDIT_REQUESTS = cleanGradeEditRequests(data.grade_edit_requests);
+    if (data.admin_whatsapp) {
+      applyServerAdminWhatsApp(data.admin_whatsapp);
+    }
     if (data.remidi_settings || data.remidi_records || data.exam_settings || data.exam_questions) {
       applyServerRemidiData(data.remidi_settings, data.remidi_records, data.exam_settings, data.exam_questions);
     }
@@ -488,6 +492,8 @@ const applyServerRemidiData = (
         } catch (e) {
           // ignore malformed setting row
         }
+      } else if (rowId === 'ADMIN_WA_SETTINGS_GLOBAL') {
+        // Legacy row ignored now that admin_whatsapp has its own dedicated sheet
       } else {
         pureRemidiRows.push(r);
       }
@@ -498,7 +504,12 @@ const applyServerRemidiData = (
     if (pureRemidiRows.length > 0) {
       const serverMap = new Map(pureRemidiRows.map((r: any) => [String(r.id), r]));
       const updatedRemidi = REMIDI_RECORDS
-        .filter(localRec => !String(localRec.id).startsWith('EXAMPAPER_') && !String(localRec.id).startsWith('EXAMSETTINGS_'))
+        .filter(
+          localRec =>
+            !String(localRec.id).startsWith('EXAMPAPER_') &&
+            !String(localRec.id).startsWith('EXAMSETTINGS_') &&
+            String(localRec.id) !== 'ADMIN_WA_SETTINGS_GLOBAL'
+        )
         .map(localRec => {
           const srv = serverMap.get(localRec.id);
           if (!srv) return localRec;
@@ -646,6 +657,7 @@ const applyFullDataset = (data: any) => {
   if (data.grades) GRADES = cleanGrades(data.grades || []);
   if (data.grade_edit_requests) GRADE_EDIT_REQUESTS = cleanGradeEditRequests(data.grade_edit_requests || []);
   applyServerRemidiData(data.remidi_settings, data.remidi_records, data.exam_settings, data.exam_questions);
+  if (data.admin_whatsapp) applyServerAdminWhatsApp(data.admin_whatsapp);
   if (data.metadata) localTimestamps = data.metadata;
   lastSyncCompletedAt = Date.now();
   saveSnapshotToLocalCache();
@@ -798,6 +810,22 @@ const performSync = async () => {
           return false;
         };
 
+        const syncAdminWhatsAppTable = async () => {
+          const serverTime = Number(serverTimestamps['admin_whatsapp']) || 0;
+          const localTime = Number(localTimestamps['admin_whatsapp']) || 0;
+          if (serverTime > localTime) {
+            const res = await fetchNoCache(`${endpoint}?action=GET_ENTITY&entity=admin_whatsapp&force=1`, {}, 2);
+            if (!res.ok) return false;
+            const json = await res.json();
+            if (json && json.admin_whatsapp) {
+              applyServerAdminWhatsApp(json.admin_whatsapp);
+              localTimestamps['admin_whatsapp'] = serverTime;
+              return true;
+            }
+          }
+          return false;
+        };
+
         const results = await Promise.all([
           syncTable('academic_years', cleanAcademicYears, (d) => ACADEMIC_YEARS = d),
           syncTable('users', cleanUserData, (d) => USERS = d),
@@ -808,7 +836,8 @@ const performSync = async () => {
           syncTable('grades', cleanGrades, (d) => GRADES = d),
           syncTable('grade_edit_requests', cleanGradeEditRequests, (d) => GRADE_EDIT_REQUESTS = d),
           syncRemidiTable('remidi_settings'),
-          syncRemidiTable('remidi_records')
+          syncRemidiTable('remidi_records'),
+          syncAdminWhatsAppTable()
         ]);
 
         if (results.some(r => r === true)) {
@@ -883,6 +912,11 @@ const performSync = async () => {
           }
           if (data.remidi_settings || data.remidi_records || data.exam_settings || data.exam_questions) {
             if (applyServerRemidiData(data.remidi_settings, data.remidi_records, data.exam_settings, data.exam_questions)) {
+              anyChanged = true;
+            }
+          }
+          if (data.admin_whatsapp) {
+            if (applyServerAdminWhatsApp(data.admin_whatsapp)) {
               anyChanged = true;
             }
           }
@@ -992,6 +1026,9 @@ export const reloadSpecificData = async (entities: string[]): Promise<void> => {
           break;
         case 'remidi_records':
           if (json.remidi_records) applyServerRemidiData(undefined, json.remidi_records);
+          break;
+        case 'admin_whatsapp':
+          if (json.admin_whatsapp) applyServerAdminWhatsApp(json.admin_whatsapp);
           break;
       }
       if (localTimestamps) localTimestamps[entity] = Date.now();
@@ -2534,11 +2571,81 @@ const REMIDI_STORAGE_KEY = 'STAI_REMIDI_RECORDS_V3';
 const REMIDI_SETTINGS_KEY = 'STAI_REMIDI_SETTINGS_V3';
 const EXAM_PAPERS_STORAGE_KEY = 'STAI_EXAM_PAPERS_V1';
 const EXAM_SETTINGS_STORAGE_KEY = 'STAI_EXAM_SETTINGS_V1';
+export const DEFAULT_ADMIN_WA_PHONE = '6282116031348';
+
+export const normalizeWhatsAppPhone = (raw?: string): string => {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8') && digits.length >= 9) return `62${digits}`;
+  return digits;
+};
+
+const normalizeAdminWhatsAppSettings = (raw?: any): AdminWhatsAppSettings => ({
+  adminPutraPhone: normalizeWhatsAppPhone(raw?.adminPutraPhone),
+  adminPutriPhone: normalizeWhatsAppPhone(raw?.adminPutriPhone),
+  adminSoalPutraPhone: normalizeWhatsAppPhone(raw?.adminSoalPutraPhone),
+  adminSoalPutriPhone: normalizeWhatsAppPhone(raw?.adminSoalPutriPhone),
+  updatedAt: raw?.updatedAt ? String(raw.updatedAt) : undefined
+});
+
+const buildAdminWhatsAppSheetRows = (s: AdminWhatsAppSettings) => [
+  { key: 'adminPutraPhone', role_label: 'Admin Nilai Putra (مسؤول الدرجات - البنين)', phone: s.adminPutraPhone || '', updatedAt: s.updatedAt || '' },
+  { key: 'adminPutriPhone', role_label: 'Admin Nilai Putri (مسؤولة الدرجات - البنات)', phone: s.adminPutriPhone || '', updatedAt: s.updatedAt || '' },
+  { key: 'adminSoalPutraPhone', role_label: 'Admin Soal Putra (مسؤول الأسئلة - البنين)', phone: s.adminSoalPutraPhone || '', updatedAt: s.updatedAt || '' },
+  { key: 'adminSoalPutriPhone', role_label: 'Admin Soal Putri (مسؤولة الأسئلة - البنات)', phone: s.adminSoalPutriPhone || '', updatedAt: s.updatedAt || '' }
+];
+
+const parseAdminWhatsAppFromServer = (raw: any): AdminWhatsAppSettings | null => {
+  if (!raw) return null;
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return null;
+    const obj: any = {};
+    let latestUpdatedAt = '';
+    raw.forEach((row: any) => {
+      const key = safeString(row?.key);
+      if (
+        key === 'adminPutraPhone' ||
+        key === 'adminPutriPhone' ||
+        key === 'adminSoalPutraPhone' ||
+        key === 'adminSoalPutriPhone'
+      ) {
+        obj[key] = safeString(row?.phone);
+        const upd = safeString(row?.updatedAt);
+        if (upd && (!latestUpdatedAt || upd > latestUpdatedAt)) {
+          latestUpdatedAt = upd;
+        }
+      }
+    });
+    if (latestUpdatedAt) obj.updatedAt = latestUpdatedAt;
+    return normalizeAdminWhatsAppSettings(obj);
+  }
+  if (typeof raw === 'object') {
+    return normalizeAdminWhatsAppSettings(raw);
+  }
+  return null;
+};
+
+const applyServerAdminWhatsApp = (raw: any): boolean => {
+  const parsed = parseAdminWhatsAppFromServer(raw);
+  if (!parsed) return false;
+  if (JSON.stringify(ADMIN_WA_SETTINGS) !== JSON.stringify(parsed)) {
+    ADMIN_WA_SETTINGS = parsed;
+    return true;
+  }
+  return false;
+};
 
 let REMIDI_RECORDS: RemidiRecord[] = [];
 let REMIDI_SETTINGS: { [yearId: string]: RemidiSettings } = {};
 let EXAM_PAPERS: ExamPaperRecord[] = [];
 let EXAM_SETTINGS: { [yearId: string]: ExamSettings } = {};
+let ADMIN_WA_SETTINGS: AdminWhatsAppSettings = {
+  adminPutraPhone: '',
+  adminPutriPhone: '',
+  adminSoalPutraPhone: '',
+  adminSoalPutriPhone: ''
+};
 
 // Load persistent data from localStorage
 try {
@@ -2546,7 +2653,12 @@ try {
   if (savedRecords) {
     const parsed = JSON.parse(savedRecords);
     if (Array.isArray(parsed)) {
-      REMIDI_RECORDS = parsed.filter((r: any) => !String(r?.id || '').startsWith('EXAMPAPER_') && !String(r?.id || '').startsWith('EXAMSETTINGS_'));
+      REMIDI_RECORDS = parsed.filter(
+        (r: any) =>
+          !String(r?.id || '').startsWith('EXAMPAPER_') &&
+          !String(r?.id || '').startsWith('EXAMSETTINGS_') &&
+          String(r?.id || '') !== 'ADMIN_WA_SETTINGS_GLOBAL'
+      );
     }
   }
   const savedSettings = localStorage.getItem(REMIDI_SETTINGS_KEY);
@@ -2576,6 +2688,7 @@ const persistRemidiState = () => {
     const meaningfulRecords = REMIDI_RECORDS.filter(r =>
       !String(r.id).startsWith('EXAMPAPER_') &&
       !String(r.id).startsWith('EXAMSETTINGS_') &&
+      String(r.id) !== 'ADMIN_WA_SETTINGS_GLOBAL' &&
       (r.isEligible || r.remidiScore !== undefined || r.notes)
     );
     localStorage.setItem(REMIDI_STORAGE_KEY, JSON.stringify(meaningfulRecords));
@@ -2592,6 +2705,59 @@ const persistExamState = () => {
   } catch (e) {
     console.warn("Could not save exam cache:", e);
   }
+};
+
+export const getAdminWhatsAppSettings = (): AdminWhatsAppSettings => ({
+  ...ADMIN_WA_SETTINGS
+});
+
+export const saveAdminWhatsAppSettings = async (
+  settings: AdminWhatsAppSettings
+): Promise<AdminWhatsAppSettings> => {
+  const normalized = normalizeAdminWhatsAppSettings({
+    ...settings,
+    updatedAt: new Date().toISOString()
+  });
+
+  const previous = ADMIN_WA_SETTINGS;
+  ADMIN_WA_SETTINGS = normalized;
+  try {
+    // Simpan langsung ke sheet khusus 'admin_whatsapp' di Google Spreadsheet
+    await executePostWithRetry('SAVE_ADMIN_WHATSAPP', normalized);
+  } catch (err) {
+    ADMIN_WA_SETTINGS = previous;
+    throw err;
+  }
+
+  localTimestamps['admin_whatsapp'] = Date.now();
+  saveSnapshotToLocalCache();
+  syncSnapshotToCpanelBridge();
+  notifyListeners();
+  return normalized;
+};
+
+export const resolveAdminWhatsAppNumber = (
+  scope: 'GRADE' | 'EXAM',
+  gender: 'MALE' | 'FEMALE'
+): string => {
+  const s = ADMIN_WA_SETTINGS;
+  if (scope === 'EXAM') {
+    if (gender === 'FEMALE') {
+      return (
+        s.adminSoalPutriPhone ||
+        s.adminSoalPutraPhone ||
+        s.adminPutriPhone ||
+        s.adminPutraPhone ||
+        DEFAULT_ADMIN_WA_PHONE
+      );
+    }
+    return s.adminSoalPutraPhone || s.adminPutraPhone || DEFAULT_ADMIN_WA_PHONE;
+  }
+
+  if (gender === 'FEMALE') {
+    return s.adminPutriPhone || s.adminPutraPhone || DEFAULT_ADMIN_WA_PHONE;
+  }
+  return s.adminPutraPhone || DEFAULT_ADMIN_WA_PHONE;
 };
 
 /**
@@ -3171,6 +3337,14 @@ const parseExamPaperFromRowOrObject = (raw: any): ExamPaperRecord | null => {
     const semester: 1 | 2 = (period === 'UAS_SEM2' || period === 'REMIDI_SEM2') ? 2 : 1;
     const isRemidi = period === 'REMIDI_SEM1' || period === 'REMIDI_SEM2';
 
+    const editReqStatusRaw = safeString(source.editRequestStatus).toUpperCase();
+    const editRequestStatus: ExamEditRequestStatus | undefined =
+      editReqStatusRaw === 'PENDING' ||
+      editReqStatusRaw === 'APPROVED' ||
+      editReqStatusRaw === 'REJECTED'
+        ? (editReqStatusRaw as ExamEditRequestStatus)
+        : undefined;
+
     return {
       id,
       academicYearId,
@@ -3191,6 +3365,10 @@ const parseExamPaperFromRowOrObject = (raw: any): ExamPaperRecord | null => {
       questions,
       revisionNotes: safeString(source.revisionNotes) || undefined,
       previousRevisionNotes: safeString(source.previousRevisionNotes || source.revisionNotes) || undefined,
+      editRequestStatus,
+      editRequestReason: safeString(source.editRequestReason) || undefined,
+      editRequestAt: safeString(source.editRequestAt) || undefined,
+      editRequestBy: safeString(source.editRequestBy) || undefined,
       updatedAt: safeString(source.updatedAt || raw.updatedAt) || new Date().toISOString(),
       submittedAt: safeString(source.submittedAt) || undefined,
       resubmittedAt: safeString(source.resubmittedAt) || undefined,
@@ -3378,6 +3556,11 @@ export const saveExamPaper = async (paperInput: ExamPaperRecord): Promise<ExamPa
     paperInput.revisionNotes ||
     undefined;
 
+  const isFinalizingSubmission =
+    effectiveStatus === 'SUBMITTED' ||
+    effectiveStatus === 'RESUBMITTED' ||
+    effectiveStatus === 'APPROVED';
+
   const enriched = enrichExamPaperMetadata({
     ...paperInput,
     id,
@@ -3385,6 +3568,18 @@ export const saveExamPaper = async (paperInput: ExamPaperRecord): Promise<ExamPa
     isRemidi,
     status: effectiveStatus,
     previousRevisionNotes: preservedPreviousNotes,
+    editRequestStatus: isFinalizingSubmission
+      ? undefined
+      : (paperInput.editRequestStatus ?? existing?.editRequestStatus),
+    editRequestReason: isFinalizingSubmission
+      ? undefined
+      : (paperInput.editRequestReason ?? existing?.editRequestReason),
+    editRequestAt: isFinalizingSubmission
+      ? undefined
+      : (paperInput.editRequestAt ?? existing?.editRequestAt),
+    editRequestBy: isFinalizingSubmission
+      ? undefined
+      : (paperInput.editRequestBy ?? existing?.editRequestBy),
     updatedAt: nowIso,
     submittedAt:
       effectiveStatus === 'SUBMITTED' || effectiveStatus === 'RESUBMITTED'
@@ -3456,6 +3651,82 @@ export const updateExamPaperStatus = async (
   notifyListeners();
 
   await postData('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(updated)]);
+};
+
+export const requestExamPaperEditUnlock = async (
+  paperId: string,
+  reason: string,
+  requestedByName?: string
+): Promise<ExamPaperRecord | null> => {
+  const idx = EXAM_PAPERS.findIndex(p => p.id === paperId);
+  if (idx === -1) return null;
+
+  const nowIso = new Date().toISOString();
+  const existing = EXAM_PAPERS[idx];
+  const updated: ExamPaperRecord = {
+    ...existing,
+    editRequestStatus: 'PENDING',
+    editRequestReason: safeString(reason) || 'طلب فتح قفل تعديل الأسئلة',
+    editRequestAt: nowIso,
+    editRequestBy: safeString(requestedByName) || existing.lecturerName,
+    updatedAt: nowIso
+  };
+
+  EXAM_PAPERS[idx] = updated;
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(updated)]);
+  return updated;
+};
+
+export const approveExamPaperEditUnlock = async (
+  paperId: string
+): Promise<ExamPaperRecord | null> => {
+  const idx = EXAM_PAPERS.findIndex(p => p.id === paperId);
+  if (idx === -1) return null;
+
+  const nowIso = new Date().toISOString();
+  const existing = EXAM_PAPERS[idx];
+  const updated: ExamPaperRecord = {
+    ...existing,
+    status: 'DRAFT',
+    editRequestStatus: 'APPROVED',
+    isPrintedInEnvelope: false,
+    updatedAt: nowIso
+  };
+
+  EXAM_PAPERS[idx] = updated;
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(updated)]);
+  return updated;
+};
+
+export const rejectExamPaperEditUnlock = async (
+  paperId: string
+): Promise<ExamPaperRecord | null> => {
+  const idx = EXAM_PAPERS.findIndex(p => p.id === paperId);
+  if (idx === -1) return null;
+
+  const nowIso = new Date().toISOString();
+  const existing = EXAM_PAPERS[idx];
+  const updated: ExamPaperRecord = {
+    ...existing,
+    editRequestStatus: 'REJECTED',
+    updatedAt: nowIso
+  };
+
+  EXAM_PAPERS[idx] = updated;
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(updated)]);
+  return updated;
 };
 
 export const bulkApproveExamPapers = async (paperIds: string[]): Promise<void> => {

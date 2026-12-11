@@ -278,6 +278,8 @@ export interface ExamQuestionItem {
   subPointStyle?: 'ABJAD' | 'NUMERIC';
 }
 
+export type ExamEditRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
 export interface ExamPaperRecord {
   id: string; // EXAMPAPER_{academicYearId}_{classSubjectId}_{period}
   academicYearId: string;
@@ -298,6 +300,10 @@ export interface ExamPaperRecord {
   questions: ExamQuestionItem[];
   revisionNotes?: string;         // ملاحظات المراجعة الحالية من الرئيس / اللجنة
   previousRevisionNotes?: string; // ملاحظات المراجعة السابقة (للمقارنة بعد تعديل المحاضر)
+  editRequestStatus?: ExamEditRequestStatus; // حالة طلب المحاضر لفتح قفل تعديل الأسئلة
+  editRequestReason?: string;                // سبب طلب التعديل من المحاضر
+  editRequestAt?: string;                    // تاريخ طلب فتح التعديل
+  editRequestBy?: string;                    // اسم المحاضر مقدم الطلب
   updatedAt: string;
   submittedAt?: string;
   resubmittedAt?: string;         // تاريخ إعادة الإرسال بعد التعديل
@@ -315,5 +321,13 @@ export interface ExamSettings {
   googleDocTemplateId?: string;
   defaultDurationText?: string;
   defaultInstructionText?: string;
+  updatedAt?: string;
+}
+
+export interface AdminWhatsAppSettings {
+  adminPutraPhone: string;
+  adminPutriPhone: string;
+  adminSoalPutraPhone: string;
+  adminSoalPutriPhone: string;
   updatedAt?: string;
 }

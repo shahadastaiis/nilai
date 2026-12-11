@@ -33,7 +33,12 @@ import {
   saveLecturerWhatsAppPhone,
   getExamPeriodArabicLabel,
   extractGoogleDocIdFromInput,
-  normalizeGender
+  normalizeGender,
+  requestExamPaperEditUnlock,
+  approveExamPaperEditUnlock,
+  rejectExamPaperEditUnlock,
+  resolveAdminWhatsAppNumber,
+  subscribeToData
 } from '../services/mockData';
 import { showSuccess, showError, confirmAction } from '../utils/swal';
 import { EXAM_KOP_DATA_URI } from '../utils/examKopDataUri';
@@ -2064,6 +2069,35 @@ export const buildRevisionWhatsAppUrl = (
   return `https://wa.me/?text=${encodedText}`;
 };
 
+export const buildExamUnlockRequestWhatsAppUrl = (
+  paper: ExamPaperRecord,
+  yearName: string,
+  reason: string,
+  lecturerName?: string
+): string => {
+  const periodInfo = getExamPeriodArabicLabel(paper.period);
+  const genderLabel = paper.classGender === 'FEMALE' ? 'بنات' : 'بنين';
+  const adminPhone = resolveAdminWhatsAppNumber('EXAM', paper.classGender);
+  const cleanReason = (reason || 'تصحيح خطأ في الأسئلة النهائية').trim();
+
+  const messageLines = [
+    `السلام عليكم ورحمة الله وبركاته`,
+    `إلى المكرم مسؤول لجنة الاختبارات والأسئلة بجامعة الإمام الشافعي،`,
+    ``,
+    `المحاضر: ${lecturerName || paper.lecturerName}`,
+    `أرجو التكرم بالموافقة على فتح قفل تعديل أسئلة الاختبار النهائية:`,
+    `• المقرر: ${paper.subjectName}`,
+    `• الفصل: ${paper.className} (${genderLabel})`,
+    `• فترة الاختبار: ${periodInfo.fullLabel} (${yearName})`,
+    `• السبب: ${cleanReason}`,
+    ``,
+    `وجزاكم الله خيراً.`
+  ];
+
+  const encodedText = encodeURIComponent(messageLines.join('\n'));
+  return `https://wa.me/${adminPhone}?text=${encodedText}`;
+};
+
 // ============================================================================
 // INTERACTIVE A4 PREVIEW COMPONENT (INSIDE APP - SUPPORTS 1-UP & 2-UP PREVIEW)
 // ============================================================================
@@ -2398,6 +2432,9 @@ interface ExamPaperEditorFormProps {
   onSubmitFinal: (updated: ExamPaperRecord) => Promise<void>;
   onApproveDirectly?: (updated: ExamPaperRecord) => Promise<void>;
   onRequestRevision?: (paper: ExamPaperRecord) => void;
+  onRequestEditUnlock?: (paper: ExamPaperRecord, reason: string) => Promise<void>;
+  onApproveEditUnlock?: (paper: ExamPaperRecord) => Promise<void>;
+  onRejectEditUnlock?: (paper: ExamPaperRecord) => Promise<void>;
   onBack?: () => void;
 }
 
@@ -2412,6 +2449,9 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   onSubmitFinal,
   onApproveDirectly,
   onRequestRevision,
+  onRequestEditUnlock,
+  onApproveEditUnlock,
+  onRejectEditUnlock,
   onBack
 }) => {
   const [instructionText, setInstructionText] = useState<string>(
@@ -2439,6 +2479,10 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   const [showPaperSettings, setShowPaperSettings] = useState<boolean>(false);
   const [showWordMenu, setShowWordMenu] = useState<boolean>(false);
   const [printLayoutMode, setPrintLayoutMode] = useState<ExamPrintLayoutMode>('AUTO');
+  const [showUnlockModal, setShowUnlockModal] = useState<boolean>(false);
+  const [unlockReasonInput, setUnlockReasonInput] = useState<string>('');
+  const [submittingUnlock, setSubmittingUnlock] = useState<boolean>(false);
+  const [unlockWaClicked, setUnlockWaClicked] = useState<boolean>(false);
   const wordFileInputRef = useRef<HTMLInputElement>(null);
   const wordMenuRef = useRef<HTMLDivElement>(null);
   // Menyimpan elemen input/textarea terakhir yang aktif pada masing-masing kartu soal (soal utama, bait syi'ir, atau sub-poin)
@@ -3281,18 +3325,120 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
         </div>
       )}
 
+      {/* Admin Mode: Pending Unlock Request Alert inside Editor */}
+      {isAdminMode && paper.editRequestStatus === 'PENDING' && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="text-xs sm:text-sm font-extrabold text-amber-950 flex items-center gap-1.5 flex-wrap">
+              <span className="inline-block w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+              <span>طلب فتح قفل التعديل من المحاضر ({paper.editRequestBy || paper.lecturerName})</span>
+            </div>
+            {paper.editRequestReason && (
+              <p className="text-xs font-bold text-amber-900 bg-white/80 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">
+                السبب: {paper.editRequestReason}
+              </p>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0 w-full sm:w-auto">
+            {onApproveEditUnlock && (
+              <button
+                type="button"
+                onClick={() => onApproveEditUnlock(paper)}
+                className="h-9 px-3.5 rounded-xl bg-[#064E3B] hover:bg-emerald-800 text-white text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs"
+              >
+                <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+                </svg>
+                <span>موافقة وفتح</span>
+              </button>
+            )}
+            {onRejectEditUnlock && (
+              <button
+                type="button"
+                onClick={() => onRejectEditUnlock(paper)}
+                className="h-9 px-3.5 rounded-xl border border-red-300 bg-white hover:bg-red-50 text-red-700 text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <span>رفض الطلب</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Unlocked by Admin Banner for Lecturer */}
+      {!isLocked && !isAdminMode && paper.status === 'DRAFT' && paper.editRequestStatus === 'APPROVED' && (
+        <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-3 sm:p-3.5 flex items-start gap-2.5 text-xs font-bold text-emerald-950">
+          <svg className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+          </svg>
+          <span className="leading-relaxed">
+            تمت الموافقة على فتح قفل التعديل من قبل مسؤول الأسئلة — يمكنك الآن تعديل الأسئلة ثم الضغط على <strong>&quot;إرسال النهائي&quot;</strong> لإعادة إرسالها.
+          </span>
+        </div>
+      )}
+
       {/* Locked Info Banner for Lecturer */}
       {isLocked && !isAdminMode && (
-        <div className="bg-slate-100 border border-slate-300 rounded-xl p-3 flex items-center justify-between text-xs font-bold text-slate-700">
-          <span>
-            {paper.status === 'APPROVED'
-              ? 'تم اعتماد هذه الأسئلة رسمياً من قبل لجنة الاختبارات وهي جاهزة للطباعة.'
-              : paper.status === 'RESUBMITTED'
-              ? 'تم إرسال الأسئلة المعدلة بعد المراجعة إلى لجنة الاختبارات وهي بانتظار الاعتماد النهائي.'
-              : paper.status === 'SUBMITTED'
-              ? 'تم إرسال الأسئلة النهائية للجنة الاختبارات وهي قيد المراجعة.'
-              : 'إدخال الأسئلة لهذه الفترة مغلق حالياً من قبل الإدارة.'}
-          </span>
+        <div className={`border rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-bold ${
+          paper.editRequestStatus === 'PENDING'
+            ? 'bg-amber-50 border-amber-300 text-amber-950'
+            : 'bg-slate-100 border-slate-300 text-slate-700'
+        }`}>
+          <div className="min-w-0 space-y-1">
+            <div className="leading-relaxed">
+              {paper.status === 'APPROVED'
+                ? 'تم اعتماد هذه الأسئلة رسمياً من قبل لجنة الاختبارات وهي جاهزة للطباعة.'
+                : paper.status === 'RESUBMITTED'
+                ? 'تم إرسال الأسئلة المعدلة بعد المراجعة إلى لجنة الاختبارات وهي بانتظار الاعتماد النهائي.'
+                : paper.status === 'SUBMITTED'
+                ? 'تم إرسال الأسئلة النهائية للجنة الاختبارات وهي قيد المراجعة.'
+                : 'إدخال الأسئلة لهذه الفترة مغلق حالياً من قبل الإدارة.'}
+            </div>
+            {paper.editRequestStatus === 'PENDING' && (
+              <div className="text-[11px] font-extrabold text-amber-800">
+                طلب فتح التعديل قيد المراجعة لدى مسؤول الأسئلة
+                {paper.editRequestReason ? ` — السبب: ${paper.editRequestReason}` : ''}
+              </div>
+            )}
+            {paper.editRequestStatus === 'REJECTED' && (
+              <div className="text-[11px] font-extrabold text-red-700">
+                تم رفض طلب فتح التعديل السابق. يمكنك التواصل مع مسؤول الأسئلة أو تقديم طلب جديد عند الحاجة.
+              </div>
+            )}
+          </div>
+
+          {(paper.status === 'SUBMITTED' || paper.status === 'RESUBMITTED' || paper.status === 'APPROVED') && onRequestEditUnlock && (
+            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+              {paper.editRequestStatus === 'PENDING' ? (
+                <a
+                  href={buildExamUnlockRequestWhatsAppUrl(paper, yearName, paper.editRequestReason || '', paper.lecturerName)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full sm:w-auto h-9 px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-2xs"
+                >
+                  <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                  </svg>
+                  <span>متابعة عبر واتساب</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnlockReasonInput('');
+                    setUnlockWaClicked(false);
+                    setShowUnlockModal(true);
+                  }}
+                  className="w-full sm:w-auto h-9 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs"
+                >
+                  <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+                  </svg>
+                  <span>طلب فتح التعديل</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3669,6 +3815,142 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
             </button>
           )}
       </div>
+
+      {/* Lecturer Unlock Request Modal (Responsive across Mobile, Tablet, Desktop) */}
+      {showUnlockModal && onRequestEditUnlock && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => !submittingUnlock && setShowUnlockModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200/80 max-w-md w-full overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-100 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug">
+                  طلب فتح تعديل الأسئلة
+                </h3>
+                <p className="text-[11px] sm:text-xs font-bold text-slate-500 mt-0.5 truncate">
+                  {paper.subjectName} · {paper.className} ({paper.classGender === 'FEMALE' ? 'بنات' : 'بنين'})
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={submittingUnlock}
+                onClick={() => setShowUnlockModal(false)}
+                aria-label="إغلاق"
+                className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-[11px] sm:text-xs font-bold text-emerald-950 leading-relaxed">
+                سيتم توجيه طلبك إلى{' '}
+                <strong>
+                  {paper.classGender === 'FEMALE'
+                    ? 'مسؤولة الأسئلة والاختبارات (قسم البنات)'
+                    : 'مسؤول الأسئلة والاختبارات (قسم البنين)'}
+                </strong>{' '}
+                عبر الواتساب وتسجيله في النظام للموافقة وفتح القفل.
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-extrabold text-slate-800">
+                  سبب طلب فتح التعديل <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={unlockReasonInput}
+                  onChange={e => setUnlockReasonInput(e.target.value)}
+                  placeholder="مثال: يوجد خطأ إملائي في السؤال الثاني أو تعديل صيغة السؤال..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#064E3B] focus:ring-2 focus:ring-emerald-500/15 leading-relaxed resize-y"
+                />
+              </div>
+
+              {/* Step 1: Direct WhatsApp link (never blocked on mobile browsers) */}
+              <a
+                href={buildExamUnlockRequestWhatsAppUrl(
+                  paper,
+                  yearName,
+                  unlockReasonInput.trim() || 'تصحيح خطأ في الأسئلة النهائية',
+                  paper.lecturerName
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setUnlockWaClicked(true)}
+                className={`w-full h-10 px-4 rounded-xl border text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-2 ${
+                  unlockWaClicked
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
+                }`}
+              >
+                <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                </svg>
+                <span>
+                  {unlockWaClicked
+                    ? 'تم فتح واتساب ✓ (اضغط لإعادة الإرسال)'
+                    : '1. مراسلة مسؤول الأسئلة عبر واتساب'}
+                </span>
+              </a>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3.5 bg-slate-50/70 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
+              <button
+                type="button"
+                disabled={submittingUnlock}
+                onClick={() => setShowUnlockModal(false)}
+                className="w-full sm:w-auto h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={submittingUnlock}
+                onClick={async () => {
+                  const cleanReason = unlockReasonInput.trim();
+                  if (!cleanReason) {
+                    showError('يرجى كتابة سبب طلب فتح التعديل أولاً.');
+                    return;
+                  }
+                  setSubmittingUnlock(true);
+                  try {
+                    await onRequestEditUnlock(paper, cleanReason);
+                    setShowUnlockModal(false);
+                    if (!unlockWaClicked) {
+                      const waUrl = buildExamUnlockRequestWhatsAppUrl(
+                        paper,
+                        yearName,
+                        cleanReason,
+                        paper.lecturerName
+                      );
+                      const link = document.createElement('a');
+                      link.href = waUrl;
+                      link.target = '_blank';
+                      link.rel = 'noopener noreferrer';
+                      document.body.appendChild(link);
+                      link.click();
+                      document.body.removeChild(link);
+                    }
+                  } catch (err: any) {
+                    showError(err?.message || 'فشل إرسال طلب فتح التعديل.');
+                  } finally {
+                    setSubmittingUnlock(false);
+                  }
+                }}
+                className="w-full sm:w-auto h-10 px-5 rounded-xl bg-[#064E3B] hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+              >
+                <span>{submittingUnlock ? 'جاري الإرسال...' : '2. تأكيد وتسجيل الطلب في النظام'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -3691,6 +3973,13 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
 }) => {
   const [selectedPeriod, setSelectedPeriod] = useState<ExamPeriodType>('UAS_SEM1');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
+
+  const [dataVersion, setDataVersion] = useState(0);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToData(() => setDataVersion(v => v + 1));
+    return () => unsubscribe();
+  }, []);
 
   useEffect(() => {
     if (subjects.length > 0 && (!selectedSubjectId || !subjects.some(s => s.id === selectedSubjectId))) {
@@ -3721,7 +4010,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
       });
     });
     return alerts;
-  }, [subjects, selectedYearId]);
+  }, [subjects, selectedYearId, dataVersion]);
 
   const currentPaper: ExamPaperRecord | null = useMemo(() => {
     if (!activeSubject || !selectedYearId) return null;
@@ -3753,11 +4042,12 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
       questions: [],
       updatedAt: new Date().toISOString()
     };
-  }, [activeSubject, selectedYearId, selectedPeriod, user.id, user.name]);
+  }, [activeSubject, selectedYearId, selectedPeriod, user.id, user.name, dataVersion]);
 
   const isLockedForLecturer = useMemo(() => {
     if (!currentPaper) return true;
     if (currentPaper.status === 'REVISION') return false;
+    if (currentPaper.status === 'DRAFT' && currentPaper.editRequestStatus === 'APPROVED') return false;
     if (!periodInputOpen) return true;
     return (
       currentPaper.status === 'SUBMITTED' ||
@@ -3778,6 +4068,11 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
     } else {
       showSuccess('تم إرسال الأسئلة النهائية بنجاح إلى لجنة الاختبارات.');
     }
+  };
+
+  const handleLecturerRequestEditUnlock = async (paper: ExamPaperRecord, reason: string) => {
+    await requestExamPaperEditUnlock(paper.id, reason, user.name);
+    showSuccess('تم تسجيل طلب فتح التعديل بنجاح وبانتظار موافقة مسؤول الأسئلة.');
   };
 
   if (!currentPaper) {
@@ -3802,7 +4097,11 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
           const p = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
           const statusSuffix =
             p && p.questions.length > 0
-              ? p.status === 'REVISION'
+              ? p.editRequestStatus === 'PENDING'
+                ? ' [طلب فتح تعديل]'
+                : p.status === 'DRAFT' && p.editRequestStatus === 'APPROVED'
+                ? ' [مفتوح للتعديل]'
+                : p.status === 'REVISION'
                 ? ' [مطلوب تعديل]'
                 : p.status === 'RESUBMITTED'
                 ? ' [تم التعديل]'
@@ -3882,6 +4181,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
         periodSelector={periodSelectorNode}
         onSaveDraft={handleLecturerSaveDraft}
         onSubmitFinal={handleLecturerSubmitFinal}
+        onRequestEditUnlock={handleLecturerRequestEditUnlock}
       />
     </div>
   );
@@ -3953,6 +4253,13 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
   const [bulkPrintClassId, setBulkPrintClassId] = useState<string>('ALL');
   const [bulkPrintCategory, setBulkPrintCategory] = useState<BulkPrintStatusCategory>('FOR_REVIEW');
 
+  const [dataVersion, setDataVersion] = useState(0);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToData(() => setDataVersion(v => v + 1));
+    return () => unsubscribe();
+  }, []);
+
   useEffect(() => {
     if (lockedGender) {
       setSelectedGender(lockedGender);
@@ -4023,7 +4330,11 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         };
       })
       .filter(row => {
-        if (statusFilter !== 'ALL' && row.effectiveStatus !== statusFilter) return false;
+        if (statusFilter === 'UNLOCK_REQUEST') {
+          if (row.paper?.editRequestStatus !== 'PENDING') return false;
+        } else if (statusFilter !== 'ALL' && row.effectiveStatus !== statusFilter) {
+          return false;
+        }
         if (searchQuery.trim()) {
           const q = searchQuery.trim().toLowerCase();
           const matchSub = row.subject.subjectName.toLowerCase().includes(q);
@@ -4043,8 +4354,47 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     selectedYearId,
     selectedPeriod,
     statusFilter,
-    searchQuery
+    searchQuery,
+    dataVersion
   ]);
+
+  // All pending unlock requests across all periods within this admin's gender scope
+  const allPendingUnlockRequests = useMemo(() => {
+    const items: Array<{
+      subject: SubjectView;
+      className: string;
+      gender: 'MALE' | 'FEMALE';
+      lecturerName: string;
+      paper: ExamPaperRecord;
+      periodLabel: string;
+    }> = [];
+
+    subjects.forEach(sub => {
+      const cls = classMap.get(sub.classId);
+      const gender = cls ? normalizeGender(cls.gender) : 'MALE';
+      if (lockedGender && gender !== lockedGender) return;
+      if (selectedGender !== 'ALL' && gender !== selectedGender) return;
+      const lecturer = lecturerMap.get(sub.lecturerId);
+
+      EXAM_PERIOD_OPTIONS.forEach(opt => {
+        const p = getExamPaperForSubject(selectedYearId, sub.id, opt.id);
+        if (p && p.editRequestStatus === 'PENDING') {
+          items.push({
+            subject: sub,
+            className: cls ? cls.name : sub.className,
+            gender,
+            lecturerName: lecturer ? lecturer.name : p.lecturerName || sub.lecturerId,
+            paper: p,
+            periodLabel: opt.shortLabel
+          });
+        }
+      });
+    });
+
+    return items.sort((a, b) =>
+      String(b.paper.editRequestAt || '').localeCompare(String(a.paper.editRequestAt || ''))
+    );
+  }, [subjects, classMap, lecturerMap, lockedGender, selectedGender, selectedYearId, dataVersion]);
 
   // Summary counts across current gender/class filter
   const stats = useMemo(() => {
@@ -4056,6 +4406,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     let revision = 0;
     let approved = 0;
     let inEnvelope = 0;
+    let unlockRequests = 0;
 
     subjects.forEach(sub => {
       const cls = classMap.get(sub.classId);
@@ -4066,6 +4417,9 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
 
       total++;
       const p = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+      if (p && p.editRequestStatus === 'PENDING') {
+        unlockRequests++;
+      }
       if (!p || p.questions.length === 0) {
         empty++;
       } else if (p.status === 'APPROVED') {
@@ -4082,8 +4436,8 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       }
     });
 
-    return { total, empty, draft, submitted, resubmitted, revision, approved, inEnvelope };
-  }, [subjects, classMap, lockedGender, selectedGender, selectedClassId, selectedYearId, selectedPeriod]);
+    return { total, empty, draft, submitted, resubmitted, revision, approved, inEnvelope, unlockRequests };
+  }, [subjects, classMap, lockedGender, selectedGender, selectedClassId, selectedYearId, selectedPeriod, dataVersion]);
 
   // Compute matching papers for the Bulk Print Dropdown Bar
   const bulkPrintablePapers = useMemo(() => {
@@ -4431,6 +4785,42 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     }
   };
 
+  const handleApproveUnlockRequest = async (paper: ExamPaperRecord) => {
+    const ok = await confirmAction(
+      'الموافقة على فتح قفل التعديل',
+      `هل تريد الموافقة على فتح قفل التعديل لأسئلة مقرر (${paper.subjectName} — ${paper.className}) ليتمكن المحاضر من تعديلها وإعادة إرسالها؟`,
+      'نعم، فتح التعديل'
+    );
+    if (!ok) return;
+    try {
+      const updated = await approveExamPaperEditUnlock(paper.id);
+      if (updated && editingPaper && editingPaper.id === paper.id) {
+        setEditingPaper(updated);
+      }
+      showSuccess('تمت الموافقة وفتح قفل التعديل للمحاضر بنجاح.');
+    } catch (err: any) {
+      showError(err?.message || 'فشل فتح قفل التعديل.');
+    }
+  };
+
+  const handleRejectUnlockRequest = async (paper: ExamPaperRecord) => {
+    const ok = await confirmAction(
+      'رفض طلب فتح التعديل',
+      `هل تريد رفض طلب فتح التعديل لأسئلة مقرر (${paper.subjectName} — ${paper.className})؟`,
+      'نعم، رفض الطلب'
+    );
+    if (!ok) return;
+    try {
+      const updated = await rejectExamPaperEditUnlock(paper.id);
+      if (updated && editingPaper && editingPaper.id === paper.id) {
+        setEditingPaper(updated);
+      }
+      showSuccess('تم رفض طلب فتح التعديل.');
+    } catch (err: any) {
+      showError(err?.message || 'فشل رفض الطلب.');
+    }
+  };
+
   return (
     <div className="space-y-4 sm:space-y-5 font-tajawal" dir="rtl">
       {editingPaper ? (
@@ -4441,6 +4831,8 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
           isAdminMode={true}
           onBack={() => setEditingPaper(null)}
           onRequestRevision={paperToRevise => handleOpenRevisionModal(paperToRevise)}
+          onApproveEditUnlock={handleApproveUnlockRequest}
+          onRejectEditUnlock={handleRejectUnlockRequest}
           onSaveDraft={async updated => {
             await saveExamPaper(updated);
             setEditingPaper(null);
@@ -4466,6 +4858,100 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         onChange={handleAdminRowWordFileSelected}
         className="hidden"
       />
+
+      {/* Pending Lecturer Edit Unlock Requests Banner (Scoped by Putra / Putri Admin) */}
+      {allPendingUnlockRequests.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-extrabold text-amber-950 flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-500 text-white text-[11px] font-extrabold tabular-nums shrink-0">
+                  {allPendingUnlockRequests.length}
+                </span>
+                <span>طلبات فتح قفل تعديل الأسئلة من المحاضرين (بانتظار الموافقة)</span>
+              </div>
+              <p className="text-[11px] sm:text-xs font-bold text-amber-800 mt-0.5">
+                بعد الموافقة يتم فتح التعديل للمحاضر مؤقتاً حتى يقوم بإعادة الإرسال النهائي.
+              </p>
+            </div>
+            {stats.unlockRequests > 0 && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter(statusFilter === 'UNLOCK_REQUEST' ? 'ALL' : 'UNLOCK_REQUEST')}
+                className="self-start sm:self-center h-8 px-3 rounded-lg border border-amber-400 bg-white hover:bg-amber-100/70 text-amber-950 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {statusFilter === 'UNLOCK_REQUEST'
+                  ? 'عرض جميع المقررات'
+                  : `تصفية القائمة (${stats.unlockRequests})`}
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {allPendingUnlockRequests.map(req => (
+              <div
+                key={req.paper.id}
+                className="bg-white border border-amber-200/90 rounded-xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-2.5"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900">
+                      {req.subject.subjectName}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-extrabold">
+                      {req.className} ({req.gender === 'FEMALE' ? 'بنات' : 'بنين'})
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100/80 text-amber-900 text-[10px] font-extrabold">
+                      {req.periodLabel}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-600">
+                    المحاضر: <span className="text-slate-800">{req.lecturerName}</span>
+                    {req.paper.editRequestReason && (
+                      <>
+                        {' · '}
+                        <span className="text-amber-900">السبب: {req.paper.editRequestReason}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2 shrink-0 w-full md:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => handleApproveUnlockRequest(req.paper)}
+                    className="h-9 px-3 rounded-xl bg-[#064E3B] hover:bg-emerald-800 text-white text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer shadow-2xs"
+                  >
+                    <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+                    </svg>
+                    <span>موافقة وفتح</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRejectUnlockRequest(req.paper)}
+                    className="h-9 px-3 rounded-xl border border-red-300 bg-red-50/70 hover:bg-red-100 text-red-700 text-xs font-extrabold transition-colors inline-flex items-center justify-center whitespace-nowrap cursor-pointer"
+                  >
+                    رفض
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (req.paper.period !== selectedPeriod) {
+                        setSelectedPeriod(req.paper.period);
+                      }
+                      setEditingPaper(req.paper);
+                    }}
+                    className="h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-extrabold transition-colors inline-flex items-center justify-center whitespace-nowrap cursor-pointer"
+                  >
+                    عرض
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Alert Banner when Lecturers have Resubmitted Revised Questions (تم التعديل بعد المراجعة) */}
       {stats.resubmitted > 0 && (
@@ -4841,6 +5327,12 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                             ← عرض الأسئلة
                           </span>
                         </div>
+                        {row.paper && row.paper.editRequestStatus === 'PENDING' && (
+                          <div className="mt-1.5 text-[11px] font-bold text-amber-950 bg-amber-50/90 border border-amber-300 rounded-lg p-2 whitespace-pre-line max-w-md">
+                            <span className="font-extrabold">طلب فتح التعديل من المحاضر: </span>
+                            {row.paper.editRequestReason || 'يرجى فتح قفل التعديل'}
+                          </div>
+                        )}
                         {row.paper && row.effectiveStatus === 'REVISION' && row.paper.revisionNotes && (
                           <div className="mt-1.5 text-[11px] font-bold text-red-900 bg-red-50/90 border border-red-200 rounded-lg p-2 whitespace-pre-line max-w-md">
                             <span className="font-extrabold">ملاحظات المراجعة الحالية: </span>
@@ -4900,13 +5392,23 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                           {row.effectiveStatus === 'DRAFT' && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold">
                               <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                              <span>مسودة لدى المحاضر</span>
+                              <span>
+                                {row.paper?.editRequestStatus === 'APPROVED'
+                                  ? 'مفتوح للتعديل (بموافقة)'
+                                  : 'مسودة لدى المحاضر'}
+                              </span>
                             </span>
                           )}
                           {row.effectiveStatus === 'EMPTY' && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-500 text-xs font-bold">
                               <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
                               <span>لم يتم الإدخال</span>
+                            </span>
+                          )}
+
+                          {row.paper?.editRequestStatus === 'PENDING' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold">
+                              <span>طلب فتح تعديل</span>
                             </span>
                           )}
 
@@ -4928,6 +5430,26 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                         <div className="flex items-center justify-end gap-1.5 flex-nowrap">
                           {row.hasQuestions && row.paper ? (
                             <>
+                              {row.paper.editRequestStatus === 'PENDING' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveUnlockRequest(row.paper!)}
+                                    title="الموافقة على طلب المحاضر وفتح قفل التعديل"
+                                    className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold transition-colors inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                                  >
+                                    <span>موافقة وفتح</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRejectUnlockRequest(row.paper!)}
+                                    title="رفض طلب فتح التعديل"
+                                    className="h-8 px-2.5 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-extrabold transition-colors inline-flex items-center cursor-pointer"
+                                  >
+                                    رفض
+                                  </button>
+                                </>
+                              )}
                               {row.effectiveStatus !== 'APPROVED' ? (
                                 <button
                                   type="button"
@@ -5050,7 +5572,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                         )}
                         {row.effectiveStatus === 'DRAFT' && (
                           <span className="px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold">
-                            مسودة
+                            {row.paper?.editRequestStatus === 'APPROVED' ? 'مفتوح للتعديل' : 'مسودة'}
                           </span>
                         )}
                         {row.effectiveStatus === 'EMPTY' && (
@@ -5059,6 +5581,11 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                           </span>
                         )}
                       </div>
+                      {row.paper?.editRequestStatus === 'PENDING' && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold">
+                          طلب فتح تعديل
+                        </span>
+                      )}
                       {row.effectiveStatus === 'APPROVED' && row.isPrintedInEnvelope && (
                         <span className="text-[11px] font-extrabold text-emerald-800">
                           في المظروف السري ✓
@@ -5066,6 +5593,35 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {/* Pending Unlock Request Box (Mobile/Tablet) */}
+                  {row.paper && row.paper.editRequestStatus === 'PENDING' && (
+                    <div
+                      onClick={e => e.stopPropagation()}
+                      className="bg-amber-50 border border-amber-300 rounded-xl p-2.5 space-y-2"
+                    >
+                      <div className="text-xs font-bold text-amber-950">
+                        <span className="font-extrabold">طلب فتح التعديل: </span>
+                        {row.paper.editRequestReason || 'يرجى فتح قفل التعديل'}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleApproveUnlockRequest(row.paper!)}
+                          className="h-9 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <span>موافقة وفتح</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRejectUnlockRequest(row.paper!)}
+                          className="h-9 px-3 rounded-xl border border-red-300 bg-white hover:bg-red-50 text-red-700 text-xs font-extrabold inline-flex items-center justify-center cursor-pointer"
+                        >
+                          رفض
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Revision Notes Box (if any) */}
                   {row.paper && row.effectiveStatus === 'REVISION' && row.paper.revisionNotes && (

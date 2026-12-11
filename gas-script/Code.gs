@@ -53,7 +53,7 @@ function setCacheItem(key, dataObj) {
 const ALL_DATA_TABLES = [
   'users', 'academic_years', 'master_subjects', 'classes', 
   'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests',
-  'remidi_settings', 'remidi_records', 'exam_papers'
+  'remidi_settings', 'remidi_records', 'exam_papers', 'admin_whatsapp'
 ];
 
 function invalidateSheetCache(sheetName) {
@@ -154,6 +154,8 @@ function doPost(e) {
         return handleSyncRecapSheet(payload);
       } else if (action === 'SYNC_EXAM_SHEETS') {
         return handleSyncExamSheets(payload);
+      } else if (action === 'SAVE_ADMIN_WHATSAPP') {
+        return handleSaveAdminWhatsApp(payload);
       }
       
       return jsonResponse({ success: false, message: "Aksi tidak dikenali: " + action });
@@ -197,7 +199,7 @@ function readMetadataObject(ss, forceFresh) {
   const defaultTables = [
     'academic_years', 'classes', 'users', 'master_subjects', 
     'student_enrollments', 'class_subjects', 'grades', 'grade_edit_requests',
-    'remidi_settings', 'remidi_records'
+    'remidi_settings', 'remidi_records', 'admin_whatsapp'
   ];
   defaultTables.forEach(function(tbl) {
     if (!metadata[tbl]) {
@@ -296,10 +298,11 @@ function getAllData(forceFresh) {
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureAdminWhatsAppSheetExists(ss);
   const tables = [
     'users', 'academic_years', 'master_subjects', 'classes', 
     'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests',
-    'remidi_settings', 'remidi_records'
+    'remidi_settings', 'remidi_records', 'admin_whatsapp'
   ];
   
   const result = {};
@@ -756,6 +759,110 @@ function handleSaveRemidiRecords(recordsArray) {
   }
 
   return jsonResponse({ success: true, count: recordsArray.length });
+}
+
+// ==========================================
+// 4B. DEDICATED SHEET: ADMIN WHATSAPP NUMBERS ('admin_whatsapp')
+// ==========================================
+
+function ensureAdminWhatsAppSheetExists(ssParam) {
+  try {
+    const ss = ssParam || SpreadsheetApp.getActiveSpreadsheet();
+    let sheet = ss.getSheetByName('admin_whatsapp');
+    if (!sheet) {
+      sheet = ss.insertSheet('admin_whatsapp');
+      const headers = ['key', 'role_label', 'phone', 'updatedAt'];
+      const defaultRows = [
+        ['adminPutraPhone', 'Admin Nilai Putra (مسؤول الدرجات - البنين)', '6282116031348', ''],
+        ['adminPutriPhone', 'Admin Nilai Putri (مسؤولة الدرجات - البنات)', '', ''],
+        ['adminSoalPutraPhone', 'Admin Soal Putra (مسؤول الأسئلة - البنين)', '', ''],
+        ['adminSoalPutriPhone', 'Admin Soal Putri (مسؤولة الأسئلة - البنات)', '', '']
+      ];
+      sheet.getRange(1, 1, 1, 4).setValues([headers]);
+      sheet.getRange(1, 1, 1, 4)
+        .setBackground('#064E3B')
+        .setFontColor('#FFFFFF')
+        .setFontWeight('bold');
+      const bodyRange = sheet.getRange(2, 1, defaultRows.length, 4);
+      bodyRange.setNumberFormat('@');
+      bodyRange.setValues(defaultRows);
+      sheet.setFrozenRows(1);
+      sheet.setColumnWidth(1, 180);
+      sheet.setColumnWidth(2, 300);
+      sheet.setColumnWidth(3, 180);
+      sheet.setColumnWidth(4, 210);
+    }
+    return sheet;
+  } catch (err) {
+    console.warn('ensureAdminWhatsAppSheetExists warning:', err);
+    return null;
+  }
+}
+
+function handleSaveAdminWhatsApp(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ensureAdminWhatsAppSheetExists(ss);
+  if (!sheet) {
+    return jsonResponse({ success: false, message: 'Gagal membuat atau membuka sheet admin_whatsapp.' });
+  }
+
+  const normalizePhone = function(raw) {
+    const digits = String(raw || '').replace(/[^0-9]/g, '');
+    if (!digits) return '';
+    if (digits.indexOf('0') === 0) return '62' + digits.slice(1);
+    if (digits.indexOf('8') === 0 && digits.length >= 9) return '62' + digits;
+    return digits;
+  };
+
+  const nowIso = String((payload && payload.updatedAt) || new Date().toISOString()).trim();
+  const targetDefs = [
+    { key: 'adminPutraPhone', label: 'Admin Nilai Putra (مسؤول الدرجات - البنين)', phone: normalizePhone(payload && payload.adminPutraPhone) },
+    { key: 'adminPutriPhone', label: 'Admin Nilai Putri (مسؤولة الدرجات - البنات)', phone: normalizePhone(payload && payload.adminPutriPhone) },
+    { key: 'adminSoalPutraPhone', label: 'Admin Soal Putra (مسؤول الأسئلة - البنين)', phone: normalizePhone(payload && payload.adminSoalPutraPhone) },
+    { key: 'adminSoalPutriPhone', label: 'Admin Soal Putri (مسؤولة الأسئلة - البنات)', phone: normalizePhone(payload && payload.adminSoalPutriPhone) }
+  ];
+
+  const data = sheet.getDataRange().getValues();
+  const rowMap = new Map();
+  for (let i = 1; i < data.length; i++) {
+    const k = String(data[i][0] || '').trim();
+    if (k) rowMap.set(k, i);
+  }
+
+  let hasUpdatedExisting = false;
+  const rowsToAppend = [];
+
+  targetDefs.forEach(function(item) {
+    const newRow = [item.key, item.label, item.phone, nowIso];
+    if (rowMap.has(item.key)) {
+      const idx = rowMap.get(item.key);
+      data[idx] = newRow;
+      hasUpdatedExisting = true;
+    } else {
+      rowsToAppend.push(newRow);
+    }
+  });
+
+  if (hasUpdatedExisting && data.length > 1) {
+    const normalizedData = data.map(function(r, idx) {
+      if (idx === 0) return ['key', 'role_label', 'phone', 'updatedAt'];
+      const row = r.slice(0, 4).map(function(v) { return String(v === null || v === undefined ? '' : v); });
+      while (row.length < 4) row.push('');
+      return row;
+    });
+    const range = sheet.getRange(1, 1, normalizedData.length, 4);
+    range.setNumberFormat('@');
+    range.setValues(normalizedData);
+  }
+
+  if (rowsToAppend.length > 0) {
+    const appendRange = sheet.getRange(sheet.getLastRow() + 1, 1, rowsToAppend.length, 4);
+    appendRange.setNumberFormat('@');
+    appendRange.setValues(rowsToAppend);
+  }
+
+  updateMetadataTimestamp('admin_whatsapp');
+  return jsonResponse({ success: true, updatedAt: nowIso });
 }
 
 // ==========================================
