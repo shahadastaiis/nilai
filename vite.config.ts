@@ -14,7 +14,7 @@ export default defineConfig({
     allowedHosts: true
   },
   preview: {
-    port: Number(process.env.PORT) || 8080,
+    port: 3000,
     host: '0.0.0.0',
     allowedHosts: true
   },

@@ -222,7 +222,7 @@ export const valueToRichEditorHtml = (rawStr?: string): string => {
 
   const withQuran = escaped.replace(
     /﴿([^﴾]*)﴾/g,
-    '<span class="font-quran text-[#064E3B] font-normal text-[1.06em]" style="font-family:\'UthmanicHafs\',\'KFGQPC Uthmanic Script HAFS\',\'Amiri Quran\',serif;font-weight:400;">﴿$1﴾</span>'
+    '<span class="font-quran text-[#064E3B] font-normal text-[0.875em]" style="font-family:\'UthmanicHafs\',\'KFGQPC Uthmanic Script HAFS\',\'Amiri Quran\',serif;font-weight:400;">﴿$1﴾</span>'
   );
 
   return withQuran.replace(/\r?\n/g, '<br>');
@@ -1088,7 +1088,7 @@ export const openSinglePageA4PrintWindow = (
     .quran-verse {
       font-family: 'UthmanicHafs', 'KFGQPC Uthmanic Script HAFS', 'Amiri Quran', 'Scheherazade New', serif !important;
       font-weight: 400 !important;
-      font-size: 1.06em;
+      font-size: 0.875em;
       line-height: 1.85;
       color: #000000;
       padding: 0 2px;
@@ -1106,7 +1106,7 @@ export const openSinglePageA4PrintWindow = (
       align-items: center;
       gap: 12px;
       font-family: 'Traditional Arabic', 'Amiri', serif;
-      font-size: 0.96em;
+      font-size: 1em;
       font-weight: 400;
       text-align: center;
       background: #fcfdfd;
@@ -1128,7 +1128,7 @@ export const openSinglePageA4PrintWindow = (
       margin-top: 2px;
       padding-right: 14px;
       font-family: 'Traditional Arabic', 'Amiri', serif;
-      font-size: 0.95em;
+      font-size: 1em;
       font-weight: 400;
     }
     .subpoints-stack {
@@ -1837,7 +1837,7 @@ export const openBulkA4PrintWindow = (
     .quran-verse {
       font-family: 'UthmanicHafs', 'KFGQPC Uthmanic Script HAFS', 'Amiri Quran', 'Scheherazade New', serif !important;
       font-weight: 400 !important;
-      font-size: 1.06em;
+      font-size: 0.875em;
       line-height: 1.85;
       color: #000000;
       padding: 0 2px;
@@ -1855,7 +1855,7 @@ export const openBulkA4PrintWindow = (
       align-items: center;
       gap: 12px;
       font-family: 'Traditional Arabic', 'Amiri', serif;
-      font-size: 0.96em;
+      font-size: 1em;
       font-weight: 400;
       text-align: center;
       background: #fcfdfd;
@@ -1877,7 +1877,7 @@ export const openBulkA4PrintWindow = (
       margin-top: 2px;
       padding-right: 14px;
       font-family: 'Traditional Arabic', 'Amiri', serif;
-      font-size: 0.95em;
+      font-size: 1em;
       font-weight: 400;
     }
     .subpoints-stack {

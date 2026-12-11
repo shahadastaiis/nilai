@@ -50,6 +50,7 @@ const buildWordParagraphXml = (opts: WordParagraphOptions): string => {
 
     const fontName = isQuran ? 'KFGQPC Uthmanic Script HAFS' : 'Traditional Arabic';
     const runColor = isQuran ? '064E3B' : color;
+    const runSize = isQuran ? Math.round(size * 0.875) : size;
 
     const tokens = canonical.split(/(\*\*[^*]+?\*\*|__[^_\r\n]+?__|\*[^*\r\n]+?\*)/g);
     return tokens
@@ -85,8 +86,8 @@ const buildWordParagraphXml = (opts: WordParagraphOptions): string => {
       <w:r>
         <w:rPr>
           <w:rFonts w:ascii="${fontName}" w:hAnsi="${fontName}" w:cs="${fontName}"/>
-          <w:sz w:val="${size}"/>
-          <w:szCs w:val="${size}"/>
+          <w:sz w:val="${runSize}"/>
+          <w:szCs w:val="${runSize}"/>
           ${isBold ? '<w:b/><w:bCs/>' : ''}
           ${isItalic ? '<w:i/><w:iCs/>' : ''}
           ${isUnderline ? '<w:u w:val="single"/>' : ''}
