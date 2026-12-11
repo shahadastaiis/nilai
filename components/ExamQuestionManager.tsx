@@ -107,9 +107,15 @@ export const EXAM_KOP_FALLBACK_URL = '/kop-soal.png';
 // ============================================================================
 // AUTO-FIT 1-PAGE A4 & HALF-PAGE (2-IN-1) SCALING ENGINE
 // ============================================================================
+const DEFAULT_EXAM_FONT_PT = 16;
+const MIN_EXAM_FONT_PT = 8.5;
+const PT_TO_PX = 96 / 72;
+const A4_WIDTH_PX = 793.7;
+
 interface AutoFitMetrics {
   virtualLines: number;
   canFitHalfPage: boolean;
+  baseFontSizePt: number;
   baseFontSizePx: number;
   subPointFontSizePx: number;
   poetryFontSizePx: number;
@@ -128,6 +134,62 @@ export const hasQuranBracketText = (text?: string): boolean => {
   if (!text) return false;
   const normalized = normalizeQuranBrackets(text);
   return /﴿[^﴾]*﴾/.test(normalized);
+};
+
+export const questionHasQuranVerse = (q?: ExamQuestionItem): boolean => {
+  if (!q) return false;
+  if (hasQuranBracketText(q.questionText)) return true;
+  if ((q.subPoints || []).some(sp => hasQuranBracketText(sp))) return true;
+  if (
+    (q.poetryVerses || []).some(
+      v => hasQuranBracketText(v.firstHemistich) || hasQuranBracketText(v.secondHemistich)
+    )
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const QURAN_CARET_SENTINEL = '\uE001';
+
+// Render HTML WYSIWYG (termasuk <span class="font-quran"> untuk ﴿...﴾) lalu tempatkan kursor tepat pada posisi sentinel
+const renderRichHtmlAndRestoreCaret = (
+  el: HTMLElement,
+  rawWithSentinel: string
+): string => {
+  el.innerHTML = valueToRichEditorHtml(rawWithSentinel);
+  el.focus();
+
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let targetNode: Text | null = null;
+  let targetOffset = -1;
+  let current = walker.nextNode();
+  while (current) {
+    const val = current.nodeValue || '';
+    const idx = val.indexOf(QURAN_CARET_SENTINEL);
+    if (idx !== -1) {
+      targetNode = current as Text;
+      targetOffset = idx;
+      break;
+    }
+    current = walker.nextNode();
+  }
+
+  if (targetNode && targetOffset >= 0) {
+    const cleanNodeText = (targetNode.nodeValue || '').split(QURAN_CARET_SENTINEL).join('');
+    targetNode.nodeValue = cleanNodeText;
+    const clampedOffset = Math.min(targetOffset, cleanNodeText.length);
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.setStart(targetNode, clampedOffset);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+
+  return serializeRichEditorDom(el).split(QURAN_CARET_SENTINEL).join('');
 };
 
 const escapeBasicHtml = (str: string): string =>
@@ -363,7 +425,28 @@ const RichExamTextInput: React.FC<RichExamTextInputProps> = ({
     e.preventDefault();
     const plain = e.clipboardData.getData('text/plain');
     const cleanText = singleLine ? plain.replace(/\r?\n/g, ' ') : plain;
+    const el = editorRef.current;
+    if (el && hasQuranBracketText(cleanText)) {
+      document.execCommand('insertText', false, `${cleanText}${QURAN_CARET_SENTINEL}`);
+      const serialized = renderRichHtmlAndRestoreCaret(el, serializeRichEditorDom(el));
+      lastEmittedValueRef.current = serialized;
+      onChange(serialized);
+      reportCursorFormat();
+      return;
+    }
     document.execCommand('insertText', false, cleanText);
+  };
+
+  const handleBlur = () => {
+    const el = editorRef.current;
+    if (!el || disabled) return;
+    const currentSerialized = serializeRichEditorDom(el);
+    if (hasQuranBracketText(currentSerialized)) {
+      const nextHtml = valueToRichEditorHtml(currentSerialized);
+      if (el.innerHTML !== nextHtml) {
+        el.innerHTML = nextHtml;
+      }
+    }
   };
 
   const isEmpty = stripFormattingMarkers(value).trim().length === 0;
@@ -391,6 +474,7 @@ const RichExamTextInput: React.FC<RichExamTextInputProps> = ({
           if (onFocus) onFocus();
           setTimeout(reportCursorFormat, 0);
         }}
+        onBlur={handleBlur}
         onMouseUp={reportCursorFormat}
         onKeyUp={reportCursorFormat}
         onTouchEnd={() => setTimeout(reportCursorFormat, 10)}
@@ -462,107 +546,22 @@ const computeAutoFitA4Metrics = (
   const qCount = questions.length;
   // Soal dianggap muat setengah halaman A4 (2 lembar soal dalam 1 kertas A4) jika <= 9.5 baris virtual & <= 5 soal
   const canFitHalfPage = qCount > 0 && qCount <= 5 && virtualLines <= 9.5;
+  const defaultPx = Number((DEFAULT_EXAM_FONT_PT * PT_TO_PX).toFixed(2));
 
-  // Jika sedang dirender dalam mode Setengah Halaman A4 (2 lembar per A4)
+  // Default selalu dimulai dari ukuran font 16pt (standar Traditional Arabic);
+  // jika isi soal melebihi 1 halaman, mesin auto-fit (fitSlotToViewport / SinglePageA4PreviewCard)
+  // akan mengecilkan ukuran font secara bertahap agar tetap muat rapi dalam 1 halaman A4.
   if (forceHalfPage) {
-    if (virtualLines <= 6 && qCount <= 3) {
-      return {
-        virtualLines,
-        canFitHalfPage,
-        baseFontSizePx: 18.5,
-        subPointFontSizePx: 17.5,
-        poetryFontSizePx: 18,
-        lineHeight: 1.45,
-        questionGapPx: 8,
-        useTwoColumnQuestions: false,
-        useInlineSubPoints: true,
-        headerCompact: true
-      };
-    }
-    if (virtualLines <= 10) {
-      return {
-        virtualLines,
-        canFitHalfPage,
-        baseFontSizePx: 16.5,
-        subPointFontSizePx: 15.5,
-        poetryFontSizePx: 16,
-        lineHeight: 1.35,
-        questionGapPx: 5,
-        useTwoColumnQuestions: false,
-        useInlineSubPoints: true,
-        headerCompact: true
-      };
-    }
     return {
       virtualLines,
       canFitHalfPage,
-      baseFontSizePx: 14,
-      subPointFontSizePx: 13.5,
-      poetryFontSizePx: 14,
-      lineHeight: 1.22,
-      questionGapPx: 4,
-      useTwoColumnQuestions: qCount >= 6,
-      useInlineSubPoints: true,
-      headerCompact: true
-    };
-  }
-
-  // Mode 1 Halaman A4 Penuh (Traditional Arabic membutuhkan ukuran px sedikit lebih besar agar jelas & proporsional)
-  if (virtualLines <= 11 && qCount <= 5) {
-    return {
-      virtualLines,
-      canFitHalfPage,
-      baseFontSizePx: 20.5,
-      subPointFontSizePx: 19.5,
-      poetryFontSizePx: 20,
-      lineHeight: 1.65,
-      questionGapPx: 14,
-      useTwoColumnQuestions: false,
-      useInlineSubPoints: false,
-      headerCompact: false
-    };
-  }
-
-  if (virtualLines <= 18 && qCount <= 8) {
-    return {
-      virtualLines,
-      canFitHalfPage,
-      baseFontSizePx: 18.5,
-      subPointFontSizePx: 17.5,
-      poetryFontSizePx: 18,
-      lineHeight: 1.5,
-      questionGapPx: 10,
-      useTwoColumnQuestions: false,
-      useInlineSubPoints: false,
-      headerCompact: false
-    };
-  }
-
-  if (virtualLines <= 26) {
-    return {
-      virtualLines,
-      canFitHalfPage,
-      baseFontSizePx: 16.5,
-      subPointFontSizePx: 15.5,
-      poetryFontSizePx: 16,
+      baseFontSizePt: DEFAULT_EXAM_FONT_PT,
+      baseFontSizePx: defaultPx,
+      subPointFontSizePx: Number((defaultPx * 0.95).toFixed(2)),
+      poetryFontSizePx: Number((defaultPx * 0.96).toFixed(2)),
       lineHeight: 1.38,
-      questionGapPx: 7,
-      useTwoColumnQuestions: false,
-      useInlineSubPoints: true,
-      headerCompact: false
-    };
-  }
-
-  if (virtualLines <= 36) {
-    return {
-      virtualLines,
-      canFitHalfPage,
-      baseFontSizePx: 14.5,
-      subPointFontSizePx: 14,
-      poetryFontSizePx: 14.5,
-      lineHeight: 1.26,
-      questionGapPx: 5,
-      useTwoColumnQuestions: qCount >= 12,
+      questionGapPx: 6,
+      useTwoColumnQuestions: qCount >= 6,
       useInlineSubPoints: true,
       headerCompact: true
     };
@@ -571,14 +570,15 @@ const computeAutoFitA4Metrics = (
   return {
     virtualLines,
     canFitHalfPage,
-    baseFontSizePx: 13,
-    subPointFontSizePx: 12.5,
-    poetryFontSizePx: 12.8,
-    lineHeight: 1.18,
-    questionGapPx: 4,
-    useTwoColumnQuestions: qCount >= 10,
-    useInlineSubPoints: true,
-    headerCompact: true
+    baseFontSizePt: DEFAULT_EXAM_FONT_PT,
+    baseFontSizePx: defaultPx,
+    subPointFontSizePx: Number((defaultPx * 0.95).toFixed(2)),
+    poetryFontSizePx: Number((defaultPx * 0.96).toFixed(2)),
+    lineHeight: virtualLines <= 16 ? 1.52 : 1.44,
+    questionGapPx: virtualLines <= 16 ? 10 : 8,
+    useTwoColumnQuestions: virtualLines > 34 && qCount >= 10,
+    useInlineSubPoints: virtualLines > 18,
+    headerCompact: virtualLines > 22
   };
 };
 
@@ -666,7 +666,9 @@ export const openSinglePageA4PrintWindow = (
 
         const nonEmptySubPoints = (q.subPoints || []).filter(sp => (sp || '').trim().length > 0);
         const isShortSubs =
-          nonEmptySubPoints.every(sp => !sp.includes('\n') && sp.trim().length <= 36) &&
+          nonEmptySubPoints.every(
+            sp => !sp.includes('\n') && !hasQuranBracketText(sp) && sp.trim().length <= 36
+          ) &&
           nonEmptySubPoints.length >= 2;
         const renderInline = useInlineSubs && isShortSubs;
 
@@ -748,10 +750,10 @@ export const openSinglePageA4PrintWindow = (
           <div
             class="questions-content"
             id="contentBox_${slotIndex}"
-            data-base-font="${m.baseFontSizePx}"
+            data-base-font-pt="${m.baseFontSizePt}"
             data-line-height="${m.lineHeight}"
             data-gap="${m.questionGapPx}"
-            style="font-size:${m.baseFontSizePx}px; line-height:${m.lineHeight}; gap:${m.questionGapPx}px; ${
+            style="font-size:${m.baseFontSizePt}pt; line-height:${m.lineHeight}; gap:${m.questionGapPx}px; ${
               m.useTwoColumnQuestions
                 ? 'display:grid; grid-template-columns:1fr 1fr; column-gap:14px; row-gap:6px;'
                 : 'display:flex; flex-direction:column;'
@@ -1201,19 +1203,19 @@ export const openSinglePageA4PrintWindow = (
       if (!viewport || !content) return;
 
       content.style.zoom = '1';
-      var currentFontSize = parseFloat(content.getAttribute('data-base-font') || '18');
-      var currentLineHeight = parseFloat(content.getAttribute('data-line-height') || '1.45');
-      var currentGap = parseFloat(content.getAttribute('data-gap') || '8');
-      content.style.fontSize = currentFontSize + 'px';
+      var currentFontPt = parseFloat(content.getAttribute('data-base-font-pt') || '16');
+      var currentLineHeight = parseFloat(content.getAttribute('data-line-height') || '1.5');
+      var currentGap = parseFloat(content.getAttribute('data-gap') || '10');
+      content.style.fontSize = currentFontPt + 'pt';
       content.style.lineHeight = String(currentLineHeight);
       content.style.gap = currentGap + 'px';
 
       var safety = 0;
-      while (content.scrollHeight > viewport.clientHeight && currentFontSize > 10 && safety < 28) {
-        currentFontSize -= 0.45;
-        currentLineHeight = Math.max(1.1, currentLineHeight - 0.03);
-        currentGap = Math.max(2, currentGap - 0.5);
-        content.style.fontSize = currentFontSize + 'px';
+      while (content.scrollHeight > viewport.clientHeight && currentFontPt > 8.5 && safety < 32) {
+        currentFontPt = Math.max(8.5, Number((currentFontPt - 0.35).toFixed(2)));
+        currentLineHeight = Math.max(1.12, Number((currentLineHeight - 0.025).toFixed(3)));
+        currentGap = Math.max(2, Number((currentGap - 0.5).toFixed(2)));
+        content.style.fontSize = currentFontPt + 'pt';
         content.style.lineHeight = String(currentLineHeight);
         content.style.gap = currentGap + 'px';
         safety++;
@@ -1221,7 +1223,7 @@ export const openSinglePageA4PrintWindow = (
 
       if (content.scrollHeight > viewport.clientHeight && viewport.clientHeight > 0) {
         var ratio = viewport.clientHeight / content.scrollHeight;
-        content.style.zoom = String(Math.max(0.62, ratio));
+        content.style.zoom = String(Math.max(0.6, ratio));
       }
     }
 
@@ -1357,7 +1359,9 @@ export const openBulkA4PrintWindow = (
 
         const nonEmptySubPoints = (q.subPoints || []).filter(sp => (sp || '').trim().length > 0);
         const isShortSubs =
-          nonEmptySubPoints.every(sp => !sp.includes('\n') && sp.trim().length <= 36) &&
+          nonEmptySubPoints.every(
+            sp => !sp.includes('\n') && !hasQuranBracketText(sp) && sp.trim().length <= 36
+          ) &&
           nonEmptySubPoints.length >= 2;
         const renderInline = m.useInlineSubPoints && isShortSubs;
 
@@ -1439,10 +1443,10 @@ export const openBulkA4PrintWindow = (
           <div
             class="questions-content"
             id="contentBox_${slotId}"
-            data-base-font="${m.baseFontSizePx}"
+            data-base-font-pt="${m.baseFontSizePt}"
             data-line-height="${m.lineHeight}"
             data-gap="${m.questionGapPx}"
-            style="font-size:${m.baseFontSizePx}px; line-height:${m.lineHeight}; gap:${m.questionGapPx}px; ${
+            style="font-size:${m.baseFontSizePt}pt; line-height:${m.lineHeight}; gap:${m.questionGapPx}px; ${
               m.useTwoColumnQuestions
                 ? 'display:grid; grid-template-columns:1fr 1fr; column-gap:14px; row-gap:6px;'
                 : 'display:flex; flex-direction:column;'
@@ -1950,19 +1954,19 @@ export const openBulkA4PrintWindow = (
       if (!viewport || !content) return;
 
       content.style.zoom = '1';
-      var currentFontSize = parseFloat(content.getAttribute('data-base-font') || '18');
-      var currentLineHeight = parseFloat(content.getAttribute('data-line-height') || '1.45');
-      var currentGap = parseFloat(content.getAttribute('data-gap') || '8');
-      content.style.fontSize = currentFontSize + 'px';
+      var currentFontPt = parseFloat(content.getAttribute('data-base-font-pt') || '16');
+      var currentLineHeight = parseFloat(content.getAttribute('data-line-height') || '1.5');
+      var currentGap = parseFloat(content.getAttribute('data-gap') || '10');
+      content.style.fontSize = currentFontPt + 'pt';
       content.style.lineHeight = String(currentLineHeight);
       content.style.gap = currentGap + 'px';
 
       var safety = 0;
-      while (content.scrollHeight > viewport.clientHeight && currentFontSize > 10 && safety < 28) {
-        currentFontSize -= 0.45;
-        currentLineHeight = Math.max(1.1, currentLineHeight - 0.03);
-        currentGap = Math.max(2, currentGap - 0.5);
-        content.style.fontSize = currentFontSize + 'px';
+      while (content.scrollHeight > viewport.clientHeight && currentFontPt > 8.5 && safety < 32) {
+        currentFontPt = Math.max(8.5, Number((currentFontPt - 0.35).toFixed(2)));
+        currentLineHeight = Math.max(1.12, Number((currentLineHeight - 0.025).toFixed(3)));
+        currentGap = Math.max(2, Number((currentGap - 0.5).toFixed(2)));
+        content.style.fontSize = currentFontPt + 'pt';
         content.style.lineHeight = String(currentLineHeight);
         content.style.gap = currentGap + 'px';
         safety++;
@@ -1970,7 +1974,7 @@ export const openBulkA4PrintWindow = (
 
       if (content.scrollHeight > viewport.clientHeight && viewport.clientHeight > 0) {
         var ratio = viewport.clientHeight / content.scrollHeight;
-        content.style.zoom = String(Math.max(0.62, ratio));
+        content.style.zoom = String(Math.max(0.6, ratio));
       }
     }
 
@@ -2076,9 +2080,20 @@ export const SinglePageA4PreviewCard: React.FC<SinglePageA4PreviewCardProps> = (
   kopUrl = EXAM_KOP_IMAGE_URL,
   layoutMode = 'AUTO'
 }) => {
+  const sheetRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const [autoScale, setAutoScale] = useState<number>(1);
+  const [fittedLayout, setFittedLayout] = useState<{
+    fontPx: number;
+    lineHeight: number;
+    gapPx: number;
+    zoom: number;
+  }>({
+    fontPx: 16,
+    lineHeight: 1.5,
+    gapPx: 8,
+    zoom: 1
+  });
 
   const periodInfo = getExamPeriodArabicLabel(paper.period);
   const genderLabel = paper.classGender === 'FEMALE' ? 'بنات' : 'بنين';
@@ -2104,18 +2119,64 @@ export const SinglePageA4PreviewCard: React.FC<SinglePageA4PreviewCardProps> = (
 
   useEffect(() => {
     const measureAndFit = () => {
-      if (!viewportRef.current || !contentRef.current) return;
-      const availableH = viewportRef.current.clientHeight;
-      const contentH = contentRef.current.scrollHeight;
-      if (contentH > availableH && availableH > 40) {
-        setAutoScale(Math.max(0.58, Number((availableH / contentH).toFixed(3))));
-      } else {
-        setAutoScale(1);
+      const sheet = sheetRef.current;
+      const viewport = viewportRef.current;
+      const content = contentRef.current;
+      if (!sheet || !viewport || !content) return;
+
+      const availableH = viewport.clientHeight;
+      if (availableH <= 40) return;
+
+      const previewRatio = Math.max(0.35, Math.min(1, sheet.clientWidth / A4_WIDTH_PX));
+      let currentPt = metrics.baseFontSizePt; // Default selalu mulai dari 16pt
+      let currentLineHeight = metrics.lineHeight;
+      let currentGap = metrics.questionGapPx;
+      let currentZoom = 1;
+
+      const applyInlineMeasure = () => {
+        const fontPx = Number((currentPt * PT_TO_PX * previewRatio).toFixed(2));
+        const gapPx = Number((currentGap * previewRatio).toFixed(2));
+        content.style.zoom = '1';
+        content.style.fontSize = `${fontPx}px`;
+        content.style.lineHeight = String(currentLineHeight);
+        content.style.gap = `${gapPx}px`;
+      };
+
+      applyInlineMeasure();
+
+      let safety = 0;
+      while (content.scrollHeight > availableH && currentPt > MIN_EXAM_FONT_PT && safety < 32) {
+        currentPt = Math.max(MIN_EXAM_FONT_PT, Number((currentPt - 0.35).toFixed(2)));
+        currentLineHeight = Math.max(1.12, Number((currentLineHeight - 0.025).toFixed(3)));
+        currentGap = Math.max(2, Number((currentGap - 0.5).toFixed(2)));
+        applyInlineMeasure();
+        safety++;
       }
+
+      if (content.scrollHeight > availableH && content.scrollHeight > 0) {
+        currentZoom = Math.max(0.58, Number((availableH / content.scrollHeight).toFixed(3)));
+        content.style.zoom = String(currentZoom);
+      }
+
+      setFittedLayout({
+        fontPx: Number((currentPt * PT_TO_PX * previewRatio).toFixed(2)),
+        lineHeight: currentLineHeight,
+        gapPx: Number((currentGap * previewRatio).toFixed(2)),
+        zoom: currentZoom
+      });
     };
+
     measureAndFit();
-    const timer = setTimeout(measureAndFit, 120);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(measureAndFit, 140);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && sheetRef.current) {
+      ro = new ResizeObserver(() => measureAndFit());
+      ro.observe(sheetRef.current);
+    }
+    return () => {
+      clearTimeout(timer);
+      if (ro) ro.disconnect();
+    };
   }, [paper, validQuestions, metrics, isTwoPerPage]);
 
   const renderExamSheetSlot = (isPrimarySlot: boolean) => (
@@ -2216,9 +2277,10 @@ export const SinglePageA4PreviewCard: React.FC<SinglePageA4PreviewCardProps> = (
           <div
             ref={isPrimarySlot ? contentRef : undefined}
             style={{
-              fontSize: `${Math.max(10, metrics.baseFontSizePx * (isTwoPerPage ? 0.72 : 0.78) * autoScale)}px`,
-              lineHeight: metrics.lineHeight,
-              gap: `${Math.max(2, metrics.questionGapPx * 0.7 * autoScale)}px`
+              fontSize: `${fittedLayout.fontPx}px`,
+              lineHeight: fittedLayout.lineHeight,
+              gap: `${fittedLayout.gapPx}px`,
+              zoom: fittedLayout.zoom
             }}
             className={
               metrics.useTwoColumnQuestions
@@ -2229,7 +2291,9 @@ export const SinglePageA4PreviewCard: React.FC<SinglePageA4PreviewCardProps> = (
             {validQuestions.map((q, qIdx) => {
               const nonEmptySubs = (q.subPoints || []).filter(sp => (sp || '').trim().length > 0);
               const isShortSubs =
-                nonEmptySubs.every(sp => !sp.includes('\n') && sp.trim().length <= 34) &&
+                nonEmptySubs.every(
+                  sp => !sp.includes('\n') && !hasQuranBracketText(sp) && sp.trim().length <= 34
+                ) &&
                 nonEmptySubs.length >= 2;
 
               return (
@@ -2296,6 +2360,7 @@ export const SinglePageA4PreviewCard: React.FC<SinglePageA4PreviewCardProps> = (
     <div className="w-full flex flex-col items-center">
       {/* A4 Aspect Ratio Sheet (1 : 1.414) */}
       <div
+        ref={sheetRef}
         className="w-full max-w-[680px] aspect-[210/297] bg-white text-slate-900 shadow-lg border border-slate-300 p-2.5 sm:p-4 flex flex-col justify-between overflow-hidden select-none"
         dir="rtl"
         style={{ fontFamily: "'Traditional Arabic', 'Amiri', serif" }}
@@ -2542,7 +2607,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
     setQuestions(prev => prev.map((q, idx) => (idx === qIndex ? { ...q, questionText: text } : q)));
   };
 
-  // Sisipkan kurung ayat Al-Qur'an ﴿ ... ﴾ langsung di dalam area pengetikan WYSIWYG
+  // Sisipkan kurung ayat Al-Qur'an ﴿ ... ﴾ langsung di dalam area pengetikan WYSIWYG (aktif seketika dengan khat Mushaf & kursor di dalam kurung)
   const insertQuranIntoRichElement = (
     elId: string,
     currentVal: string,
@@ -2551,27 +2616,78 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   ) => {
     const el = document.getElementById(elId) as HTMLElement | null;
     if (el) {
-      el.focus();
       const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      const selectionInsideEl = Boolean(
+        sel && sel.rangeCount > 0 && sel.anchorNode && el.contains(sel.anchorNode)
+      );
+
+      if (selectionInsideEl && sel) {
         const selectedText = sel.toString();
-        if (selectedText.length > 0) {
-          document.execCommand('insertText', false, `﴿ ${selectedText} ﴾`);
-          onUpdate(serializeRichEditorDom(el));
+        if (selectedText.trim().length > 0) {
+          const inner = selectedText.replace(/^[﴿\s]+|[﴾\s]+$/g, '').trim();
+          document.execCommand('insertText', false, `﴿ ${inner} ﴾ ${QURAN_CARET_SENTINEL}`);
+          const finalValue = renderRichHtmlAndRestoreCaret(el, serializeRichEditorDom(el));
+          onUpdate(finalValue);
           return;
         }
+
+        const cleanCurrent = stripFormattingMarkers(currentVal).trim();
+        const snippetWithSentinel =
+          cleanCurrent.length === 0
+            ? `${emptyPrefix}﴿ ${QURAN_CARET_SENTINEL} ﴾`
+            : `﴿ ${QURAN_CARET_SENTINEL} ﴾`;
+        document.execCommand('insertText', false, snippetWithSentinel);
+        const finalValue = renderRichHtmlAndRestoreCaret(el, serializeRichEditorDom(el));
+        onUpdate(finalValue);
+        return;
       }
+
+      const clean = stripFormattingMarkers(currentVal).trim();
+      const rawWithSentinel =
+        clean.length === 0
+          ? `${emptyPrefix}﴿ ${QURAN_CARET_SENTINEL} ﴾`
+          : `${currentVal} ﴿ ${QURAN_CARET_SENTINEL} ﴾`;
+      const finalValue = renderRichHtmlAndRestoreCaret(el, rawWithSentinel);
+      onUpdate(finalValue);
+      return;
     }
+
     const clean = stripFormattingMarkers(currentVal).trim();
     const snippet =
       clean.length === 0
-        ? `${emptyPrefix}﴿  ﴾ `
-        : `${currentVal} ﴿  ﴾ `;
+        ? `${emptyPrefix}﴿  ﴾`
+        : `${currentVal} ﴿  ﴾`;
     onUpdate(snippet);
   };
 
   const insertQuranVerseBracket = (qIndex: number) => {
     if (isLocked) return;
+    const targetInfo = activeFieldByQuestionRef.current[qIndex] || { type: 'question' };
+
+    if (targetInfo.type === 'subpoint') {
+      const subElId = `subpoint-input-${qIndex}-${targetInfo.sIndex}`;
+      if (document.getElementById(subElId)) {
+        insertQuranIntoRichElement(
+          subElId,
+          questions[qIndex]?.subPoints?.[targetInfo.sIndex] || '',
+          nextVal => updateSubPoint(qIndex, targetInfo.sIndex, nextVal),
+          ''
+        );
+        return;
+      }
+    } else if (targetInfo.type === 'poetry') {
+      const poetryElId = `poetry-input-${qIndex}-${targetInfo.vIndex}-${targetInfo.field}`;
+      if (document.getElementById(poetryElId)) {
+        insertQuranIntoRichElement(
+          poetryElId,
+          questions[qIndex]?.poetryVerses?.[targetInfo.vIndex]?.[targetInfo.field] || '',
+          nextVal => updatePoetryVerse(qIndex, targetInfo.vIndex, targetInfo.field, nextVal),
+          ''
+        );
+        return;
+      }
+    }
+
     insertQuranIntoRichElement(
       `question-textarea-${qIndex}`,
       questions[qIndex]?.questionText || '',
@@ -2580,9 +2696,10 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
     );
   };
 
-  // Sisipkan kurung ayat Al-Qur'an ﴿ ... ﴾ pada sub-poin (أ، ب، ج)
+  // Sisipkan kurung ayat Al-Qur'an ﴿ ... ﴾ pada sub-poin (أ، ب، ج / 1، 2، 3)
   const insertQuranBracketInSubPoint = (qIndex: number, sIndex: number) => {
     if (isLocked) return;
+    activeFieldByQuestionRef.current[qIndex] = { type: 'subpoint', sIndex };
     insertQuranIntoRichElement(
       `subpoint-input-${qIndex}-${sIndex}`,
       questions[qIndex]?.subPoints?.[sIndex] || '',
@@ -3201,7 +3318,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
                     >
                       س{qIdx + 1}
                     </span>
-                    {hasQuranBracketText(q.questionText) && (
+                    {questionHasQuranVerse(q) && (
                       <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-md truncate">
                         خط المصحف مفعّل ﴿...﴾
                       </span>
@@ -3515,15 +3632,15 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
                               type="button"
                               onMouseDown={e => e.preventDefault()}
                               onClick={() => insertQuranBracketInSubPoint(qIdx, sIdx)}
-                              title="إدراج آية قرآنية ﴿ ... ﴾"
-                              className="px-1.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-extrabold shrink-0 cursor-pointer"
+                              title="إدراج آية قرآنية بخط المصحف العثماني ﴿ ... ﴾ في هذا الفرع"
+                              className="h-8 px-2 rounded-lg border border-emerald-200/90 bg-emerald-50/70 hover:bg-emerald-100 text-[#064E3B] text-[11px] font-extrabold shrink-0 transition-colors cursor-pointer"
                             >
                               ﴿آية﴾
                             </button>
                             <button
                               type="button"
                               onClick={() => removeSubPoint(qIdx, sIdx)}
-                              className="text-slate-400 hover:text-red-600 w-6 h-7 rounded flex items-center justify-center text-xs font-extrabold shrink-0 cursor-pointer"
+                              className="text-slate-400 hover:text-red-600 hover:bg-red-50 w-7 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 transition-colors cursor-pointer"
                               title="حذف الفرع"
                             >
                               ×
@@ -3779,14 +3896,6 @@ type BulkPrintStatusCategory =
   | 'FINAL_APPROVED'
   | 'FINAL_UNPRINTED'
   | 'ALL_ENTERED';
-
-const QUICK_REVISION_TAGS: string[] = [
-  'تصحيح أخطاء إملائية أو مطبعية في نص السؤال',
-  'ضبط تشكيل الآيات القرآنية أو الأبيات الشعرية',
-  'توضيح صياغة السؤال المطلوب للطلاب',
-  'تعديل عدد الأسئلة أو الفروع لتناسب الصفحة والوقت',
-  'استبدال سؤال مكرر أو غير مناسب لمستوى الفصل'
-];
 
 interface AdminExamManagerProps {
   user: User;
@@ -4118,15 +4227,6 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     setRevisionModalPaper(paper);
     setRevisionNotesInput(paper.revisionNotes || paper.previousRevisionNotes || '');
     setLecturerPhoneInput(getLecturerWhatsAppPhone(paper.lecturerId));
-  };
-
-  const handleAppendQuickRevisionTag = (tagText: string) => {
-    setRevisionNotesInput(prev => {
-      const trimmed = prev.trim();
-      if (!trimmed) return `• ${tagText}`;
-      if (trimmed.includes(tagText)) return trimmed;
-      return `${trimmed}\n• ${tagText}`;
-    });
   };
 
   const handleConfirmRequestRevision = async (openWhatsAppAfterSave: boolean = false) => {
@@ -5056,90 +5156,97 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         </>
       )}
 
-      {/* Modal 1: Unlock / Request Revision for Lecturer with Quick Tags & 1-Click WhatsApp */}
+      {/* Modal 1: Unlock / Request Revision for Lecturer */}
       {revisionModalPaper && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-5 space-y-4">
-            <div className="border-b border-slate-100 pb-2.5">
-              <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                طلب تعديل الأسئلة وفتح القفل للمحاضر — {revisionModalPaper.subjectName}
-              </h3>
-              <p className="text-xs text-slate-500 font-bold mt-0.5">
-                المحاضر: {revisionModalPaper.lecturerName} · {revisionModalPaper.className} (
-                {revisionModalPaper.classGender === 'FEMALE' ? 'بنات' : 'بنين'})
-              </p>
-            </div>
-
-            {/* Quick Revision Tags */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-extrabold text-slate-700">
-                إضافة سريعة لملاحظات رئيس اللجنة الشائعة (اضغط للإدراج):
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => setRevisionModalPaper(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200/80 max-w-lg w-full overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug">
+                  طلب تعديل الأسئلة — {revisionModalPaper.subjectName}
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 font-bold mt-1 truncate">
+                  {revisionModalPaper.lecturerName} · {revisionModalPaper.className} (
+                  {revisionModalPaper.classGender === 'FEMALE' ? 'بنات' : 'بنين'})
+                </p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_REVISION_TAGS.map((tag, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleAppendQuickRevisionTag(tag)}
-                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-300 text-slate-700 hover:text-amber-950 text-[11px] font-extrabold transition-colors text-right cursor-pointer"
-                  >
-                    + {tag}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Revision Notes Textarea */}
-            <div className="space-y-1">
-              <label className="block text-xs font-extrabold text-slate-800">
-                تفاصيل التعديلات المطلوبة من المحاضر (تظهر للمحاضر في النظام وفي رسالة الواتساب):
-              </label>
-              <textarea
-                rows={4}
-                value={revisionNotesInput}
-                onChange={e => setRevisionNotesInput(e.target.value)}
-                placeholder="مثال:&#10;• السؤال الثاني: خطأ إملائي في كلمة (...)&#10;• السؤال الرابع: يرجى استبدال الفرع (ب)..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:border-[#064E3B] leading-relaxed"
-              />
-            </div>
-
-            {/* Optional Lecturer WhatsApp Number (Saved Automatically per Lecturer) */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
-              <label className="block text-xs font-extrabold text-slate-700">
-                رقم واتساب المحاضر (اختياري — يُحفظ تلقائياً، أو اتركه فارغاً لاختيار المحاضر من واتساب):
-              </label>
-              <input
-                type="tel"
-                dir="ltr"
-                value={lecturerPhoneInput}
-                onChange={e => setLecturerPhoneInput(e.target.value)}
-                placeholder="0812xxxxxxxx / 62812xxxxxxxx"
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-[#064E3B]"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setRevisionModalPaper(null)}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-extrabold cursor-pointer"
+                aria-label="إغلاق"
+                className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 sm:p-6 space-y-4">
+              {/* Revision Notes Textarea */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-extrabold text-slate-800">
+                  تفاصيل التعديلات المطلوبة من المحاضر:
+                </label>
+                <textarea
+                  rows={4}
+                  value={revisionNotesInput}
+                  onChange={e => setRevisionNotesInput(e.target.value)}
+                  placeholder="اكتب ملاحظات التعديل هنا (مثلاً: السؤال الثاني يحتاج تصحيح إملائي...)"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#064E3B] focus:ring-2 focus:ring-emerald-500/15 leading-relaxed resize-y"
+                />
+              </div>
+
+              {/* Optional Lecturer WhatsApp Number */}
+              <div className="bg-slate-50 border border-slate-200/90 rounded-xl p-3 space-y-1.5">
+                <label className="block text-[11px] sm:text-xs font-extrabold text-slate-700">
+                  رقم واتساب المحاضر <span className="font-bold text-slate-400">(اختياري — يُحفظ تلقائياً)</span>
+                </label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={lecturerPhoneInput}
+                  onChange={e => setLecturerPhoneInput(e.target.value)}
+                  placeholder="0812xxxxxxxx / 62812xxxxxxxx"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono font-bold text-slate-900 text-left focus:outline-none focus:border-[#064E3B]"
+                />
+              </div>
+            </div>
+
+            {/* Footer Actions — Clean Responsive Layout across Mobile, Tablet & Desktop */}
+            <div className="px-4 sm:px-6 py-3.5 bg-slate-50/70 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRevisionModalPaper(null)}
+                className="w-full sm:w-auto h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer"
               >
                 إلغاء
               </button>
-              <button
-                type="button"
-                onClick={() => handleConfirmRequestRevision(false)}
-                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer"
-              >
-                فتح القفل وحفظ الملاحظات بالنظام
-              </button>
-              <button
-                type="button"
-                onClick={() => handleConfirmRequestRevision(true)}
-                className="px-4 py-2 rounded-lg bg-[#064E3B] hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer"
-              >
-                فتح القفل + إرسال للمحاضر عبر واتساب
-              </button>
+
+              <div className="grid grid-cols-1 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => handleConfirmRequestRevision(false)}
+                  className="w-full sm:w-auto h-10 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs"
+                >
+                  <span>حفظ وفتح القفل</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConfirmRequestRevision(true)}
+                  className="w-full sm:w-auto h-10 px-4 rounded-xl bg-[#064E3B] hover:bg-emerald-800 text-white text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-2xs"
+                >
+                  <span>حفظ وإرسال واتساب</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

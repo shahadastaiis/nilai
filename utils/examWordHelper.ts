@@ -40,7 +40,7 @@ const buildWordParagraphXml = (opts: WordParagraphOptions): string => {
 
   // Pisahkan teks biasa (Traditional Arabic) dan teks الآيات القرآنية ﴿ ... ﴾ (KFGQPC Uthmanic Script HAFS)
   // sekaligus mendukung format inline Bold (**...**), Italic (*...*), dan Underline (__...__)
-  const parts = String(opts.text || '').split(/(﴿[^﴾]*﴾)/g);
+  const parts = normalizeQuranBrackets(String(opts.text || '')).split(/(﴿[^﴾]*﴾)/g);
 
   const buildFormattedRunsForSegment = (segmentText: string, isQuran: boolean): string => {
     const canonical = segmentText
@@ -256,7 +256,7 @@ export const downloadExamWordTemplate = async (
             buildWordParagraphXml({
               text: `**س${idx + 1}:** ${line}`,
               bold: false,
-              sizeHalfPt: 34,
+              sizeHalfPt: 32,
               spaceBefore: 100,
               spaceAfter: 60
             })
@@ -293,14 +293,17 @@ export const downloadExamWordTemplate = async (
         if (sp.trim()) {
           const prefix =
             q.subPointStyle === 'NUMERIC' ? `${sIdx + 1}.` : `${abjad[sIdx] || sIdx + 1}.`;
-          paragraphs.push(
-            buildWordParagraphXml({
-              text: `${prefix} ${sp.trim()}`,
-              bold: false,
-              sizeHalfPt: 32,
-              spaceAfter: 50
-            })
-          );
+          const spLines = sp.trim().split(/\r?\n/);
+          spLines.forEach((spLine, lineIdx) => {
+            paragraphs.push(
+              buildWordParagraphXml({
+                text: lineIdx === 0 ? `${prefix} ${spLine}` : spLine,
+                bold: false,
+                sizeHalfPt: 32,
+                spaceAfter: lineIdx === spLines.length - 1 ? 50 : 30
+              })
+            );
+          });
         }
       });
     });
@@ -310,7 +313,7 @@ export const downloadExamWordTemplate = async (
       buildWordParagraphXml({
         text: '**س1:** قال الله تعالى: ﴿ إِنَّا أَنزَلْنَاهُ قُرْآنًا عَرَبِيًّا لَّعَلَّكُمْ تَعْقِلُونَ ﴾، أجب عما يأتي:',
         bold: false,
-        sizeHalfPt: 34,
+        sizeHalfPt: 32,
         spaceBefore: 80,
         spaceAfter: 60
       }),
@@ -329,7 +332,7 @@ export const downloadExamWordTemplate = async (
       buildWordParagraphXml({
         text: '**س2:** اشرح البيت الشعري الآتي مع إعراب ما تحته خط:',
         bold: false,
-        sizeHalfPt: 34,
+        sizeHalfPt: 32,
         spaceBefore: 80,
         spaceAfter: 60
       }),
@@ -344,7 +347,7 @@ export const downloadExamWordTemplate = async (
       buildWordParagraphXml({
         text: '**س3:** اكتب نص السؤال الثالث هنا...',
         bold: false,
-        sizeHalfPt: 34,
+        sizeHalfPt: 32,
         spaceBefore: 80,
         spaceAfter: 60
       })
