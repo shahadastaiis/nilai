@@ -17,12 +17,20 @@
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Amiri:wght@400;700&family=Scheherazade+New:wght@400;700&family=Tajawal:wght@400;500;700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     
     <!-- SweetAlert2 CSS -->
     <link href="https://cdn.jsdelivr.net/npm/@sweetalert2/theme-material-ui/material-ui.min.css" rel="stylesheet">
     
     <style>
+      @font-face {
+        font-family: 'UthmanicHafs';
+        src: url('/fonts/UthmanicHafs.woff2') format('woff2'),
+             url('https://verses.quran.com/fonts/quran/hafs/uthmanic_hafs/UthmanicHafs1Ver18.woff2') format('woff2');
+        font-weight: normal;
+        font-style: normal;
+        font-display: swap;
+      }
       :root {
         --primary: #064E3B;
         --secondary: #D97706;
@@ -31,6 +39,14 @@
         font-family: 'Tajawal', sans-serif;
         background-color: #F8FAFC;
         font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      }
+      .font-turath {
+        font-family: 'Traditional Arabic', 'Amiri', serif !important;
+      }
+      .font-quran {
+        font-family: 'UthmanicHafs', 'KFGQPC Uthmanic Script HAFS', 'Amiri Quran', 'Scheherazade New', serif !important;
+        line-height: 2.05;
+        letter-spacing: 0;
       }
       .font-mono, .tabular-nums {
         font-family: 'IBM Plex Mono', monospace;

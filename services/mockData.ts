@@ -3,7 +3,8 @@ import {
   UserStatus, MasterSubject, SubjectView, Class, ClassSubject, 
   GradeRecord, StudentGradeView, ClassRecapRow, ClassRemidiRecapRow, GradeInputType,
   GradeEditRequest, EditRequestStatus, RemidiRecord, RemidiSettings,
-  AcademicHistoryYearColumn, AcademicHistorySubjectCell, AcademicHistorySubjectRow, StudentAcademicHistory
+  AcademicHistoryYearColumn, AcademicHistorySubjectCell, AcademicHistorySubjectRow, StudentAcademicHistory,
+  ExamPeriodType, ExamPaperStatus, ExamPoetryVerse, ExamQuestionItem, ExamPaperRecord, ExamSettings
 } from '../types';
 
 // ============================================================================
@@ -91,8 +92,36 @@ export const normalizeGender = (val: any): 'MALE' | 'FEMALE' => {
   return 'MALE';
 };
 
-const parseRole = (val: any): Role => {
+const parseRole = (val: any, userId?: any, genderVal?: any, nameVal?: any): Role => {
   const s = safeString(val).toUpperCase().replace(/[\s_-]+/g, '_');
+  const idStr = safeString(userId).toUpperCase().replace(/[\s_-]+/g, '_');
+  const nameStr = safeString(nameVal).toUpperCase();
+  const normGender = normalizeGender(genderVal);
+
+  const isExamAdminAccount =
+    idStr.includes('ADMINSOAL') ||
+    idStr.includes('ADMIN_SOAL') ||
+    s.includes('ADMIN_SOAL') ||
+    s.includes('ADMINSOAL') ||
+    s.includes('SOAL') ||
+    s.includes('EXAM') ||
+    s.includes('أسئلة') ||
+    s.includes('الأسئلة');
+
+  if (isExamAdminAccount) {
+    const isFemaleExamAdmin =
+      normGender === 'FEMALE' ||
+      idStr.includes('PUTRI') ||
+      idStr.includes('BANAT') ||
+      s.includes('PUTRI') ||
+      s.includes('BANAT') ||
+      s.includes('بنات') ||
+      nameStr.includes('PUTRI') ||
+      nameStr.includes('BANAT') ||
+      nameStr.includes('بنات');
+    return isFemaleExamAdmin ? Role.ADMIN_SOAL_PUTRI : Role.ADMIN_SOAL;
+  }
+
   if (s.includes('ADMIN_PUTRI') || s.includes('ADMINPUTRI') || s.includes('PUTRI')) {
     return Role.ADMIN_PUTRI;
   }
@@ -120,15 +149,24 @@ const cleanUserData = (raw: any[]): User[] => {
   return deduplicateById(
     raw
       .filter(u => u && (u.id || u.name))
-      .map(u => ({
-        ...u,
-        id: safeString(u.id), 
-        password: safeString(u.password),
-        name: safeString(u.name),
-        role: parseRole(u.role), 
-        status: (safeString(u.status).toUpperCase() || UserStatus.ACTIVE) as UserStatus,
-        gender: normalizeGender(u.gender || u.Gender) 
-      }))
+      .map(u => {
+        const parsedRole = parseRole(u.role, u.id, u.gender || u.Gender, u.name);
+        const normalizedGender =
+          parsedRole === Role.ADMIN_PUTRI || parsedRole === Role.ADMIN_SOAL_PUTRI
+            ? 'FEMALE'
+            : parsedRole === Role.ADMIN_SOAL
+              ? 'MALE'
+              : normalizeGender(u.gender || u.Gender);
+        return {
+          ...u,
+          id: safeString(u.id), 
+          password: safeString(u.password),
+          name: safeString(u.name),
+          role: parsedRole, 
+          status: (safeString(u.status).toUpperCase() || UserStatus.ACTIVE) as UserStatus,
+          gender: normalizedGender 
+        };
+      })
   );
 };
 
@@ -310,6 +348,8 @@ const buildCurrentSnapshotPayload = () => ({
   grade_edit_requests: GRADE_EDIT_REQUESTS,
   remidi_settings: Object.values(REMIDI_SETTINGS),
   remidi_records: REMIDI_RECORDS,
+  exam_settings: Object.values(EXAM_SETTINGS),
+  exam_questions: EXAM_PAPERS,
   metadata: localTimestamps,
   savedAt: Date.now()
 });
@@ -340,6 +380,9 @@ const loadSnapshotFromLocalCache = (): boolean => {
     if (data.student_enrollments) ENROLLMENTS = cleanEnrollments(data.student_enrollments);
     if (data.grades) GRADES = cleanGrades(data.grades);
     if (data.grade_edit_requests) GRADE_EDIT_REQUESTS = cleanGradeEditRequests(data.grade_edit_requests);
+    if (data.remidi_settings || data.remidi_records || data.exam_settings || data.exam_questions) {
+      applyServerRemidiData(data.remidi_settings, data.remidi_records, data.exam_settings, data.exam_questions);
+    }
     if (data.metadata) localTimestamps = data.metadata;
     return true;
   } catch (e) {
@@ -347,39 +390,137 @@ const loadSnapshotFromLocalCache = (): boolean => {
   }
 };
 
-const applyServerRemidiData = (remidiSettingsRaw?: any[], remidiRecordsRaw?: any[]) => {
+const applyServerRemidiData = (
+  remidiSettingsRaw?: any[],
+  remidiRecordsRaw?: any[],
+  examSettingsRaw?: any[],
+  examQuestionsRaw?: any[]
+): boolean => {
   let changed = false;
+
   if (remidiSettingsRaw && Array.isArray(remidiSettingsRaw)) {
     remidiSettingsRaw.forEach((s: any) => {
       if (s.academicYearId) {
-        REMIDI_SETTINGS[s.academicYearId] = {
-          academicYearId: String(s.academicYearId),
+        const yId = String(s.academicYearId);
+        const nextSetting: RemidiSettings = {
+          academicYearId: yId,
           isInputOpen: s.isInputOpen === true || s.isInputOpen === 'TRUE' || s.isInputOpen === 'true',
           isPublished: s.isPublished === true || s.isPublished === 'TRUE' || s.isPublished === 'true'
         };
-        changed = true;
+        if (JSON.stringify(REMIDI_SETTINGS[yId]) !== JSON.stringify(nextSetting)) {
+          REMIDI_SETTINGS[yId] = nextSetting;
+          changed = true;
+        }
       }
     });
   }
-  if (remidiRecordsRaw && Array.isArray(remidiRecordsRaw) && remidiRecordsRaw.length > 0) {
-    const serverMap = new Map(remidiRecordsRaw.map((r: any) => [String(r.id), r]));
-    REMIDI_RECORDS = REMIDI_RECORDS.map(localRec => {
-      const srv = serverMap.get(localRec.id);
-      if (!srv) return localRec;
-      return {
-        ...localRec,
-        isEligible: srv.isEligible === true || srv.isEligible === 'TRUE' || srv.isEligible === 'true',
-        remidiScore: srv.remidiScore !== undefined && srv.remidiScore !== '' && srv.remidiScore !== null ? Number(srv.remidiScore) : localRec.remidiScore,
-        submitted: srv.submitted === true || srv.submitted === 'TRUE' || srv.submitted === 'true' || srv.remidiScore !== undefined,
-        notes: srv.notes || localRec.notes,
-        updatedAt: srv.updatedAt || localRec.updatedAt
-      };
+
+  // Dedicated exam_settings array if returned directly from cPanel snapshot or updated Code.gs
+  if (examSettingsRaw && Array.isArray(examSettingsRaw)) {
+    examSettingsRaw.forEach((es: any) => {
+      if (es && es.academicYearId) {
+        const yId = String(es.academicYearId).trim();
+        const parsed = normalizeExamSettingsObject(es);
+        const existing = EXAM_SETTINGS[yId];
+        if (!existing || !existing.updatedAt || !parsed.updatedAt || parsed.updatedAt >= existing.updatedAt) {
+          if (JSON.stringify(existing) !== JSON.stringify(parsed)) {
+            EXAM_SETTINGS[yId] = parsed;
+            changed = true;
+          }
+        }
+      }
     });
-    changed = true;
   }
+
+  // Dedicated exam_questions array if returned directly from cPanel snapshot or updated Code.gs
+  if (examQuestionsRaw && Array.isArray(examQuestionsRaw)) {
+    const paperMap = new Map(EXAM_PAPERS.map(p => [p.id, p]));
+    examQuestionsRaw.forEach((rawPaper: any) => {
+      const parsed = parseExamPaperFromRowOrObject(rawPaper);
+      if (parsed && parsed.id) {
+        const existing = paperMap.get(parsed.id);
+        if (!existing || !existing.updatedAt || !parsed.updatedAt || parsed.updatedAt >= existing.updatedAt) {
+          if (JSON.stringify(existing) !== JSON.stringify(parsed)) {
+            paperMap.set(parsed.id, parsed);
+            changed = true;
+          }
+        }
+      }
+    });
+    EXAM_PAPERS = Array.from(paperMap.values());
+  }
+
+  if (remidiRecordsRaw && Array.isArray(remidiRecordsRaw) && remidiRecordsRaw.length > 0) {
+    const pureRemidiRows: any[] = [];
+    const paperMap = new Map(EXAM_PAPERS.map(p => [p.id, p]));
+
+    remidiRecordsRaw.forEach((r: any) => {
+      const rowId = String(r?.id || '').trim();
+      if (!rowId) return;
+
+      if (rowId.startsWith('EXAMPAPER_')) {
+        const parsed = parseExamPaperFromRowOrObject(r);
+        if (parsed && parsed.id) {
+          const existing = paperMap.get(parsed.id);
+          if (!existing || !existing.updatedAt || !parsed.updatedAt || parsed.updatedAt >= existing.updatedAt) {
+            if (JSON.stringify(existing) !== JSON.stringify(parsed)) {
+              paperMap.set(parsed.id, parsed);
+              changed = true;
+            }
+          }
+        }
+      } else if (rowId.startsWith('EXAMSETTINGS_')) {
+        try {
+          const rawNotes = safeString(r.notes);
+          if (rawNotes.startsWith('{')) {
+            const parsedObj = JSON.parse(rawNotes);
+            const parsed = normalizeExamSettingsObject(parsedObj);
+            if (parsed.academicYearId) {
+              const existing = EXAM_SETTINGS[parsed.academicYearId];
+              if (!existing || !existing.updatedAt || !parsed.updatedAt || parsed.updatedAt >= existing.updatedAt) {
+                if (JSON.stringify(existing) !== JSON.stringify(parsed)) {
+                  EXAM_SETTINGS[parsed.academicYearId] = parsed;
+                  changed = true;
+                }
+              }
+            }
+          }
+        } catch (e) {
+          // ignore malformed setting row
+        }
+      } else {
+        pureRemidiRows.push(r);
+      }
+    });
+
+    EXAM_PAPERS = Array.from(paperMap.values());
+
+    if (pureRemidiRows.length > 0) {
+      const serverMap = new Map(pureRemidiRows.map((r: any) => [String(r.id), r]));
+      const updatedRemidi = REMIDI_RECORDS
+        .filter(localRec => !String(localRec.id).startsWith('EXAMPAPER_') && !String(localRec.id).startsWith('EXAMSETTINGS_'))
+        .map(localRec => {
+          const srv = serverMap.get(localRec.id);
+          if (!srv) return localRec;
+          return {
+            ...localRec,
+            isEligible: srv.isEligible === true || srv.isEligible === 'TRUE' || srv.isEligible === 'true',
+            remidiScore: srv.remidiScore !== undefined && srv.remidiScore !== '' && srv.remidiScore !== null ? Number(srv.remidiScore) : localRec.remidiScore,
+            submitted: srv.submitted === true || srv.submitted === 'TRUE' || srv.submitted === 'true' || (srv.remidiScore !== undefined && srv.remidiScore !== ''),
+            notes: srv.notes || localRec.notes,
+            updatedAt: srv.updatedAt || localRec.updatedAt
+          };
+        });
+      REMIDI_RECORDS = updatedRemidi;
+      changed = true;
+    }
+  }
+
   if (changed) {
     persistRemidiState();
+    persistExamState();
   }
+  return changed;
 };
 
 // --- HELPER: FETCH NO CACHE WITH AUTO-RETRY (ANTI-CRASH ON HIGH CONCURRENCY) ---
@@ -504,7 +645,7 @@ const applyFullDataset = (data: any) => {
   if (data.student_enrollments) ENROLLMENTS = cleanEnrollments(data.student_enrollments || []);
   if (data.grades) GRADES = cleanGrades(data.grades || []);
   if (data.grade_edit_requests) GRADE_EDIT_REQUESTS = cleanGradeEditRequests(data.grade_edit_requests || []);
-  applyServerRemidiData(data.remidi_settings, data.remidi_records);
+  applyServerRemidiData(data.remidi_settings, data.remidi_records, data.exam_settings, data.exam_questions);
   if (data.metadata) localTimestamps = data.metadata;
   lastSyncCompletedAt = Date.now();
   saveSnapshotToLocalCache();
@@ -740,8 +881,10 @@ const performSync = async () => {
               anyChanged = true;
             }
           }
-          if (data.remidi_settings || data.remidi_records) {
-            applyServerRemidiData(data.remidi_settings, data.remidi_records);
+          if (data.remidi_settings || data.remidi_records || data.exam_settings || data.exam_questions) {
+            if (applyServerRemidiData(data.remidi_settings, data.remidi_records, data.exam_settings, data.exam_questions)) {
+              anyChanged = true;
+            }
           }
           if (data.metadata) {
             localTimestamps = { ...localTimestamps, ...data.metadata };
@@ -1000,21 +1143,45 @@ export const login = async (id: string, password: string): Promise<User | null> 
   const targetId = String(id).trim().toLowerCase();
   const targetPass = String(password).trim();
 
-  return USERS.find(u => {
-    const uId = String(u.id).trim().toLowerCase();
-    const uPass = String(u.password || '').trim();
-    const isActive = !u.status || u.status === UserStatus.ACTIVE;
+  const findMatch = () =>
+    USERS.find(u => {
+      const uId = String(u.id).trim().toLowerCase();
+      const uPass = String(u.password || '').trim();
+      const isActive = !u.status || u.status === UserStatus.ACTIVE;
 
-    return uId === targetId && uPass === targetPass && isActive;
-  }) || null;
+      return uId === targetId && uPass === targetPass && isActive;
+    }) || null;
+
+  const matched = findMatch();
+  if (matched) return matched;
+
+  // Jika akun baru saja ditambahkan di Google Sheet users (seperti adminsoal) dan belum masuk ke cache lokal, tarik ulang tabel users secara langsung
+  try {
+    await reloadSpecificData(['users']);
+  } catch (e) {
+    // Ignore network reload error
+  }
+
+  return findMatch();
+};
+
+export const getLatestUserById = (id: string): User | null => {
+  const targetId = String(id || '').trim().toLowerCase();
+  if (!targetId) return null;
+  return USERS.find(u => String(u.id).trim().toLowerCase() === targetId) || null;
 };
 
 export const changePassword = async (id: string, newPass: string): Promise<void> => {
-  const u = USERS.find(u => u.id === id);
+  const targetId = String(id || '').trim().toLowerCase();
+  const cleanPass = String(newPass || '').trim();
+  const u = USERS.find(user => String(user.id).trim().toLowerCase() === targetId);
   if (u) { 
-    u.password = newPass; 
+    u.password = cleanPass; 
+    saveSnapshotToLocalCache();
     notifyListeners();
-    await postData('CHANGE_PASSWORD', { id, password: newPass });
+    await postData('CHANGE_PASSWORD', { id: u.id, password: cleanPass });
+  } else {
+    await postData('CHANGE_PASSWORD', { id: String(id).trim(), password: cleanPass });
   }
 };
 
@@ -2365,31 +2532,65 @@ export const generateLecturerSubjectPdf = async (
 // ============================================================================
 const REMIDI_STORAGE_KEY = 'STAI_REMIDI_RECORDS_V3';
 const REMIDI_SETTINGS_KEY = 'STAI_REMIDI_SETTINGS_V3';
+const EXAM_PAPERS_STORAGE_KEY = 'STAI_EXAM_PAPERS_V1';
+const EXAM_SETTINGS_STORAGE_KEY = 'STAI_EXAM_SETTINGS_V1';
 
 let REMIDI_RECORDS: RemidiRecord[] = [];
 let REMIDI_SETTINGS: { [yearId: string]: RemidiSettings } = {};
+let EXAM_PAPERS: ExamPaperRecord[] = [];
+let EXAM_SETTINGS: { [yearId: string]: ExamSettings } = {};
 
 // Load persistent data from localStorage
 try {
   const savedRecords = localStorage.getItem(REMIDI_STORAGE_KEY);
   if (savedRecords) {
-    REMIDI_RECORDS = JSON.parse(savedRecords);
+    const parsed = JSON.parse(savedRecords);
+    if (Array.isArray(parsed)) {
+      REMIDI_RECORDS = parsed.filter((r: any) => !String(r?.id || '').startsWith('EXAMPAPER_') && !String(r?.id || '').startsWith('EXAMSETTINGS_'));
+    }
   }
   const savedSettings = localStorage.getItem(REMIDI_SETTINGS_KEY);
   if (savedSettings) {
     REMIDI_SETTINGS = JSON.parse(savedSettings);
   }
+  const savedExamPapers = localStorage.getItem(EXAM_PAPERS_STORAGE_KEY);
+  if (savedExamPapers) {
+    const parsedPapers = JSON.parse(savedExamPapers);
+    if (Array.isArray(parsedPapers)) {
+      EXAM_PAPERS = parsedPapers;
+    }
+  }
+  const savedExamSettings = localStorage.getItem(EXAM_SETTINGS_STORAGE_KEY);
+  if (savedExamSettings) {
+    const parsedExamSettings = JSON.parse(savedExamSettings);
+    if (parsedExamSettings && typeof parsedExamSettings === 'object') {
+      EXAM_SETTINGS = parsedExamSettings;
+    }
+  }
 } catch (e) {
-  console.warn("Could not load remidi cache:", e);
+  console.warn("Could not load remidi/exam cache:", e);
 }
 
 const persistRemidiState = () => {
   try {
-    const meaningfulRecords = REMIDI_RECORDS.filter(r => r.isEligible || r.remidiScore !== undefined || r.notes);
+    const meaningfulRecords = REMIDI_RECORDS.filter(r =>
+      !String(r.id).startsWith('EXAMPAPER_') &&
+      !String(r.id).startsWith('EXAMSETTINGS_') &&
+      (r.isEligible || r.remidiScore !== undefined || r.notes)
+    );
     localStorage.setItem(REMIDI_STORAGE_KEY, JSON.stringify(meaningfulRecords));
     localStorage.setItem(REMIDI_SETTINGS_KEY, JSON.stringify(REMIDI_SETTINGS));
   } catch (e) {
     console.warn("Could not save remidi cache:", e);
+  }
+};
+
+const persistExamState = () => {
+  try {
+    localStorage.setItem(EXAM_PAPERS_STORAGE_KEY, JSON.stringify(EXAM_PAPERS));
+    localStorage.setItem(EXAM_SETTINGS_STORAGE_KEY, JSON.stringify(EXAM_SETTINGS));
+  } catch (e) {
+    console.warn("Could not save exam cache:", e);
   }
 };
 
@@ -2861,3 +3062,541 @@ export const getClassRemidiRecap = async (
   rows.sort((a, b) => a.student.name.localeCompare(b.student.name));
   return { subjects: masterSubjects, rows };
 };
+
+// ============================================================================
+// EXAM QUESTION & AUTO-FIT 1-PAGE A4 PDF SERVICE ENGINE
+// ============================================================================
+
+export const DEFAULT_EXAM_INSTRUCTION = 'أجب عما يلي:';
+export const LEGACY_DEFAULT_EXAM_INSTRUCTION = 'أجب عن الأسئلة الآتية مستعيناً بالله تعالى:';
+export const DEFAULT_EXAM_DURATION = '90 دقيقة';
+
+const normalizeExamInstructionValue = (val: any): string => {
+  const s = safeString(val);
+  if (!s || s === LEGACY_DEFAULT_EXAM_INSTRUCTION) {
+    return DEFAULT_EXAM_INSTRUCTION;
+  }
+  return s;
+};
+
+const parseBoolFlag = (v: any, defaultVal = true): boolean => {
+  if (v === undefined || v === null || v === '') return defaultVal;
+  if (typeof v === 'boolean') return v;
+  const s = String(v).trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'no') return false;
+  if (s === 'true' || s === '1' || s === 'yes') return true;
+  return defaultVal;
+};
+
+const normalizeExamSettingsObject = (raw: any): ExamSettings => {
+  const yearId = safeString(raw?.academicYearId);
+  return {
+    academicYearId: yearId,
+    isUasSem1Open: parseBoolFlag(raw?.isUasSem1Open, true),
+    isUasSem2Open: parseBoolFlag(raw?.isUasSem2Open, true),
+    isRemidiSem1Open: parseBoolFlag(raw?.isRemidiSem1Open, true),
+    isRemidiSem2Open: parseBoolFlag(raw?.isRemidiSem2Open, true),
+    googleDocTemplateId: safeString(raw?.googleDocTemplateId) || undefined,
+    defaultDurationText: safeString(raw?.defaultDurationText) || DEFAULT_EXAM_DURATION,
+    defaultInstructionText: normalizeExamInstructionValue(raw?.defaultInstructionText),
+    updatedAt: safeString(raw?.updatedAt) || new Date().toISOString()
+  };
+};
+
+const parseExamPaperFromRowOrObject = (raw: any): ExamPaperRecord | null => {
+  if (!raw) return null;
+  try {
+    let source = raw;
+    // Jika disimpan melalui kolom notes pada tabel spreadsheet
+    if (typeof raw.notes === 'string' && raw.notes.trim().startsWith('{')) {
+      source = JSON.parse(raw.notes.trim());
+    } else if (typeof raw.questionsJson === 'string' && raw.questionsJson.trim().startsWith('[')) {
+      source = {
+        ...raw,
+        questions: JSON.parse(raw.questionsJson.trim())
+      };
+    }
+
+    const id = safeString(source.id || raw.id);
+    const classSubjectId = safeString(source.classSubjectId || raw.classSubjectId);
+    const academicYearId = safeString(source.academicYearId || raw.academicYearId);
+    if (!id || !classSubjectId) return null;
+
+    const periodRaw = safeString(source.period).toUpperCase();
+    const period: ExamPeriodType = (
+      periodRaw === 'UAS_SEM1' ||
+      periodRaw === 'UAS_SEM2' ||
+      periodRaw === 'REMIDI_SEM1' ||
+      periodRaw === 'REMIDI_SEM2'
+    )
+      ? (periodRaw as ExamPeriodType)
+      : (Number(source.semester) === 2 ? 'UAS_SEM2' : 'UAS_SEM1');
+
+    const statusRaw = safeString(source.status).toUpperCase();
+    const hasPreviousRevision = Boolean(
+      safeString(source.previousRevisionNotes) ||
+      safeString(source.resubmittedAt) ||
+      (statusRaw === 'SUBMITTED' && safeString(source.revisionNotes))
+    );
+    const status: ExamPaperStatus = (
+      statusRaw === 'DRAFT' ||
+      statusRaw === 'SUBMITTED' ||
+      statusRaw === 'REVISION' ||
+      statusRaw === 'RESUBMITTED' ||
+      statusRaw === 'APPROVED'
+    )
+      ? (statusRaw === 'SUBMITTED' && hasPreviousRevision ? 'RESUBMITTED' : (statusRaw as ExamPaperStatus))
+      : 'DRAFT';
+
+    const questions: ExamQuestionItem[] = Array.isArray(source.questions)
+      ? source.questions.map((q: any, idx: number) => ({
+          id: safeString(q?.id) || `Q_${idx + 1}`,
+          questionText: safeString(q?.questionText),
+          poetryVerses: Array.isArray(q?.poetryVerses)
+            ? q.poetryVerses
+                .map((v: any, vIdx: number) => ({
+                  id: safeString(v?.id) || `V_${vIdx + 1}`,
+                  firstHemistich: safeString(v?.firstHemistich),
+                  secondHemistich: safeString(v?.secondHemistich)
+                }))
+                .filter((v: ExamPoetryVerse) => v.firstHemistich.length > 0 || v.secondHemistich.length > 0)
+            : [],
+          subPoints: Array.isArray(q?.subPoints)
+            ? q.subPoints.map((sp: any) => safeString(sp)).filter((sp: string) => sp.length > 0)
+            : [],
+          subPointStyle: q?.subPointStyle === 'NUMERIC' ? 'NUMERIC' : 'ABJAD'
+        }))
+      : [];
+
+    const semester: 1 | 2 = (period === 'UAS_SEM2' || period === 'REMIDI_SEM2') ? 2 : 1;
+    const isRemidi = period === 'REMIDI_SEM1' || period === 'REMIDI_SEM2';
+
+    return {
+      id,
+      academicYearId,
+      classId: safeString(source.classId || raw.classId),
+      className: safeString(source.className),
+      classGender: normalizeGender(source.classGender),
+      classSubjectId,
+      subjectName: safeString(source.subjectName),
+      subjectCode: safeString(source.subjectCode),
+      lecturerId: resolveCanonicalUserId(source.lecturerId || raw.studentId),
+      lecturerName: safeString(source.lecturerName),
+      period,
+      semester,
+      isRemidi,
+      status,
+      instructionText: normalizeExamInstructionValue(source.instructionText),
+      durationText: safeString(source.durationText) || DEFAULT_EXAM_DURATION,
+      questions,
+      revisionNotes: safeString(source.revisionNotes) || undefined,
+      previousRevisionNotes: safeString(source.previousRevisionNotes || source.revisionNotes) || undefined,
+      updatedAt: safeString(source.updatedAt || raw.updatedAt) || new Date().toISOString(),
+      submittedAt: safeString(source.submittedAt) || undefined,
+      resubmittedAt: safeString(source.resubmittedAt) || undefined,
+      approvedAt: safeString(source.approvedAt) || undefined,
+      isPrintedInEnvelope: Boolean(source.isPrintedInEnvelope),
+      printedInEnvelopeAt: safeString(source.printedInEnvelopeAt) || undefined
+    };
+  } catch (e) {
+    return null;
+  }
+};
+
+export const getExamPaperId = (yearId: string, classSubjectId: string, period: ExamPeriodType): string => {
+  return `EXAMPAPER_${safeString(yearId)}_${safeString(classSubjectId)}_${period}`;
+};
+
+export const getExamSettings = (yearId: string): ExamSettings => {
+  const cleanYear = safeString(yearId);
+  if (!cleanYear) {
+    return {
+      academicYearId: '',
+      isUasSem1Open: true,
+      isUasSem2Open: true,
+      isRemidiSem1Open: true,
+      isRemidiSem2Open: true,
+      defaultDurationText: DEFAULT_EXAM_DURATION,
+      defaultInstructionText: DEFAULT_EXAM_INSTRUCTION
+    };
+  }
+  if (!EXAM_SETTINGS[cleanYear]) {
+    EXAM_SETTINGS[cleanYear] = {
+      academicYearId: cleanYear,
+      isUasSem1Open: true,
+      isUasSem2Open: true,
+      isRemidiSem1Open: true,
+      isRemidiSem2Open: true,
+      defaultDurationText: DEFAULT_EXAM_DURATION,
+      defaultInstructionText: DEFAULT_EXAM_INSTRUCTION
+    };
+  }
+  return EXAM_SETTINGS[cleanYear];
+};
+
+export const isExamPeriodInputOpen = (yearId: string, period: ExamPeriodType): boolean => {
+  const s = getExamSettings(yearId);
+  switch (period) {
+    case 'UAS_SEM1': return s.isUasSem1Open;
+    case 'UAS_SEM2': return s.isUasSem2Open;
+    case 'REMIDI_SEM1': return s.isRemidiSem1Open;
+    case 'REMIDI_SEM2': return s.isRemidiSem2Open;
+    default: return true;
+  }
+};
+
+export const saveExamSettings = async (settings: ExamSettings): Promise<void> => {
+  const normalized = normalizeExamSettingsObject({
+    ...settings,
+    updatedAt: new Date().toISOString()
+  });
+  if (!normalized.academicYearId) return;
+
+  EXAM_SETTINGS[normalized.academicYearId] = normalized;
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  // Simpan otomatis ke Google Spreadsheet (menggunakan jalur SAVE_REMIDI_RECORDS yang sudah aktif di GAS live)
+  const spreadsheetRow = {
+    id: `EXAMSETTINGS_${normalized.academicYearId}`,
+    academicYearId: normalized.academicYearId,
+    classId: 'SYSTEM_EXAM_SETTINGS',
+    classSubjectId: 'SYSTEM_EXAM_SETTINGS',
+    studentId: 'ADMIN',
+    semester: 1,
+    initialScore: 0,
+    remidiScore: '',
+    isEligible: true,
+    notes: JSON.stringify(normalized),
+    updatedAt: normalized.updatedAt
+  };
+
+  await postData('SAVE_REMIDI_RECORDS', [spreadsheetRow]);
+};
+
+export const toggleExamPeriodAccess = async (
+  yearId: string,
+  period: ExamPeriodType,
+  isOpen: boolean
+): Promise<void> => {
+  const current = { ...getExamSettings(yearId) };
+  if (period === 'UAS_SEM1') current.isUasSem1Open = isOpen;
+  else if (period === 'UAS_SEM2') current.isUasSem2Open = isOpen;
+  else if (period === 'REMIDI_SEM1') current.isRemidiSem1Open = isOpen;
+  else if (period === 'REMIDI_SEM2') current.isRemidiSem2Open = isOpen;
+
+  await saveExamSettings(current);
+};
+
+export const extractGoogleDocIdFromInput = (input: string): string => {
+  const trimmed = safeString(input);
+  if (!trimmed) return '';
+  const match = trimmed.match(/\/d\/([a-zA-Z0-9-_]{15,})/);
+  if (match && match[1]) return match[1];
+  return trimmed;
+};
+
+const enrichExamPaperMetadata = (paper: ExamPaperRecord): ExamPaperRecord => {
+  const cs = CLASS_SUBJECTS.find(x => x.id === paper.classSubjectId);
+  const cls = CLASSES.find(c => c.id === (cs?.classId || paper.classId));
+  const master = MASTER_SUBJECTS.find(m => m.id === cs?.masterSubjectId);
+  const lecturerId = cs ? cs.lecturerId : paper.lecturerId;
+  const lecturer = USERS.find(u => u.id === lecturerId);
+
+  return {
+    ...paper,
+    classId: cls ? cls.id : paper.classId,
+    className: cls ? cls.name : paper.className,
+    classGender: cls ? normalizeGender(cls.gender) : paper.classGender,
+    subjectName: master ? master.name : paper.subjectName,
+    subjectCode: master ? master.id : paper.subjectCode,
+    lecturerId,
+    lecturerName: lecturer ? lecturer.name : paper.lecturerName
+  };
+};
+
+export const getExamPapersByYear = (yearId: string, period?: ExamPeriodType): ExamPaperRecord[] => {
+  const cleanYear = safeString(yearId);
+  return EXAM_PAPERS
+    .filter(p => p.academicYearId === cleanYear && (!period || p.period === period))
+    .map(enrichExamPaperMetadata);
+};
+
+export const getExamPaperForSubject = (
+  yearId: string,
+  classSubjectId: string,
+  period: ExamPeriodType
+): ExamPaperRecord | null => {
+  const targetId = getExamPaperId(yearId, classSubjectId, period);
+  const found = EXAM_PAPERS.find(p =>
+    p.id === targetId ||
+    (p.academicYearId === yearId && p.classSubjectId === classSubjectId && p.period === period)
+  );
+  return found ? enrichExamPaperMetadata(found) : null;
+};
+
+const buildSpreadsheetRowForExamPaper = (paper: ExamPaperRecord) => ({
+  id: paper.id,
+  academicYearId: paper.academicYearId,
+  classId: paper.classId,
+  classSubjectId: paper.classSubjectId,
+  studentId: paper.lecturerId,
+  semester: paper.semester,
+  initialScore: paper.questions.length,
+  remidiScore: '',
+  isEligible: paper.status === 'APPROVED',
+  notes: JSON.stringify(paper),
+  updatedAt: paper.updatedAt
+});
+
+export const saveExamPaper = async (paperInput: ExamPaperRecord): Promise<ExamPaperRecord> => {
+  const nowIso = new Date().toISOString();
+  const id = paperInput.id || getExamPaperId(paperInput.academicYearId, paperInput.classSubjectId, paperInput.period);
+  const semester: 1 | 2 = (paperInput.period === 'UAS_SEM2' || paperInput.period === 'REMIDI_SEM2') ? 2 : 1;
+  const isRemidi = paperInput.period === 'REMIDI_SEM1' || paperInput.period === 'REMIDI_SEM2';
+
+  const existingIdx = EXAM_PAPERS.findIndex(p => p.id === id);
+  const existing = existingIdx !== -1 ? EXAM_PAPERS[existingIdx] : null;
+
+  // Jika sebelumnya paper berstatus REVISION (atau memiliki catatan revisi), lalu dosen mengirim ulang ('SUBMITTED' / 'RESUBMITTED'),
+  // otomatis tandai sebagai 'RESUBMITTED' (تم التعديل بعد المراجعة) dan simpan catatan revisi sebelumnya untuk pembanding Admin.
+  const wasUnderRevision = Boolean(
+    existing &&
+    (existing.status === 'REVISION' || existing.status === 'RESUBMITTED' || existing.revisionNotes || existing.previousRevisionNotes)
+  );
+
+  let effectiveStatus: ExamPaperStatus = paperInput.status;
+  if (paperInput.status === 'SUBMITTED' && wasUnderRevision) {
+    effectiveStatus = 'RESUBMITTED';
+  }
+
+  const preservedPreviousNotes =
+    paperInput.previousRevisionNotes ||
+    existing?.revisionNotes ||
+    existing?.previousRevisionNotes ||
+    paperInput.revisionNotes ||
+    undefined;
+
+  const enriched = enrichExamPaperMetadata({
+    ...paperInput,
+    id,
+    semester,
+    isRemidi,
+    status: effectiveStatus,
+    previousRevisionNotes: preservedPreviousNotes,
+    updatedAt: nowIso,
+    submittedAt:
+      effectiveStatus === 'SUBMITTED' || effectiveStatus === 'RESUBMITTED'
+        ? (paperInput.submittedAt || existing?.submittedAt || nowIso)
+        : (paperInput.submittedAt || existing?.submittedAt),
+    resubmittedAt:
+      effectiveStatus === 'RESUBMITTED'
+        ? nowIso
+        : (paperInput.resubmittedAt || existing?.resubmittedAt),
+    approvedAt:
+      effectiveStatus === 'APPROVED'
+        ? (paperInput.approvedAt || nowIso)
+        : (paperInput.approvedAt || existing?.approvedAt),
+    isPrintedInEnvelope:
+      paperInput.isPrintedInEnvelope !== undefined
+        ? paperInput.isPrintedInEnvelope
+        : existing?.isPrintedInEnvelope,
+    printedInEnvelopeAt:
+      paperInput.printedInEnvelopeAt !== undefined
+        ? paperInput.printedInEnvelopeAt
+        : existing?.printedInEnvelopeAt
+  });
+
+  if (existingIdx !== -1) {
+    EXAM_PAPERS[existingIdx] = enriched;
+  } else {
+    EXAM_PAPERS.push(enriched);
+  }
+
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(enriched)]);
+  return enriched;
+};
+
+export const updateExamPaperStatus = async (
+  paperId: string,
+  status: ExamPaperStatus,
+  revisionNotes?: string
+): Promise<void> => {
+  const idx = EXAM_PAPERS.findIndex(p => p.id === paperId);
+  if (idx === -1) return;
+
+  const nowIso = new Date().toISOString();
+  const existing = EXAM_PAPERS[idx];
+  const nextRevisionNotes =
+    revisionNotes !== undefined ? (safeString(revisionNotes) || undefined) : existing.revisionNotes;
+
+  const updated: ExamPaperRecord = {
+    ...existing,
+    status,
+    revisionNotes: nextRevisionNotes,
+    previousRevisionNotes:
+      status === 'REVISION' && nextRevisionNotes
+        ? nextRevisionNotes
+        : (existing.previousRevisionNotes || existing.revisionNotes),
+    updatedAt: nowIso,
+    submittedAt: status === 'SUBMITTED' ? nowIso : existing.submittedAt,
+    resubmittedAt: status === 'RESUBMITTED' ? nowIso : existing.resubmittedAt,
+    approvedAt: status === 'APPROVED' ? nowIso : existing.approvedAt,
+    isPrintedInEnvelope: status === 'REVISION' ? false : existing.isPrintedInEnvelope
+  };
+
+  EXAM_PAPERS[idx] = updated;
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(updated)]);
+};
+
+export const bulkApproveExamPapers = async (paperIds: string[]): Promise<void> => {
+  const idSet = new Set(paperIds);
+  const nowIso = new Date().toISOString();
+  const rowsToSync: any[] = [];
+
+  EXAM_PAPERS = EXAM_PAPERS.map(p => {
+    if (!idSet.has(p.id)) return p;
+    const updated: ExamPaperRecord = {
+      ...p,
+      status: 'APPROVED',
+      updatedAt: nowIso,
+      approvedAt: nowIso
+    };
+    rowsToSync.push(buildSpreadsheetRowForExamPaper(updated));
+    return updated;
+  });
+
+  if (rowsToSync.length === 0) return;
+
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', rowsToSync);
+};
+
+export const toggleExamPaperEnvelopePrinted = async (
+  paperId: string,
+  isPrinted: boolean
+): Promise<void> => {
+  const idx = EXAM_PAPERS.findIndex(p => p.id === paperId);
+  if (idx === -1) return;
+
+  const nowIso = new Date().toISOString();
+  const existing = EXAM_PAPERS[idx];
+  const updated: ExamPaperRecord = {
+    ...existing,
+    isPrintedInEnvelope: isPrinted,
+    printedInEnvelopeAt: isPrinted ? nowIso : undefined,
+    updatedAt: nowIso
+  };
+
+  EXAM_PAPERS[idx] = updated;
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(updated)]);
+};
+
+export const bulkMarkExamPapersEnvelopePrinted = async (
+  paperIds: string[],
+  isPrinted: boolean = true
+): Promise<void> => {
+  const idSet = new Set(paperIds);
+  const nowIso = new Date().toISOString();
+  const rowsToSync: any[] = [];
+
+  EXAM_PAPERS = EXAM_PAPERS.map(p => {
+    if (!idSet.has(p.id)) return p;
+    const updated: ExamPaperRecord = {
+      ...p,
+      isPrintedInEnvelope: isPrinted,
+      printedInEnvelopeAt: isPrinted ? nowIso : undefined,
+      updatedAt: nowIso
+    };
+    rowsToSync.push(buildSpreadsheetRowForExamPaper(updated));
+    return updated;
+  });
+
+  if (rowsToSync.length === 0) return;
+
+  persistExamState();
+  saveSnapshotToLocalCache();
+  notifyListeners();
+
+  await postData('SAVE_REMIDI_RECORDS', rowsToSync);
+};
+
+const LECTURER_PHONE_STORAGE_KEY = 'SIAKAD_LECTURER_WA_PHONES_V1';
+
+export const getLecturerWhatsAppPhone = (lecturerId: string): string => {
+  try {
+    const raw = localStorage.getItem(LECTURER_PHONE_STORAGE_KEY);
+    if (!raw) return '';
+    const map = JSON.parse(raw);
+    return safeString(map[safeString(lecturerId)]);
+  } catch {
+    return '';
+  }
+};
+
+export const saveLecturerWhatsAppPhone = (lecturerId: string, phone: string): void => {
+  try {
+    const raw = localStorage.getItem(LECTURER_PHONE_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    const cleaned = safeString(phone).replace(/[^0-9+]/g, '');
+    map[safeString(lecturerId)] = cleaned;
+    localStorage.setItem(LECTURER_PHONE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export const getExamPeriodArabicLabel = (period: ExamPeriodType): {
+  examTypeLabel: string;
+  semesterLabel: string;
+  fullLabel: string;
+  shortLabel: string;
+} => {
+  switch (period) {
+    case 'UAS_SEM1':
+      return {
+        examTypeLabel: 'الامتحان النهائي',
+        semesterLabel: 'الفصل الدراسي الأول',
+        fullLabel: 'الامتحان النهائي - الفصل الدراسي الأول',
+        shortLabel: 'نهائي ف1'
+      };
+    case 'UAS_SEM2':
+      return {
+        examTypeLabel: 'الامتحان النهائي',
+        semesterLabel: 'الفصل الدراسي الثاني',
+        fullLabel: 'الامتحان النهائي - الفصل الدراسي الثاني',
+        shortLabel: 'نهائي ف2'
+      };
+    case 'REMIDI_SEM1':
+      return {
+        examTypeLabel: 'الاختبار التكميلي',
+        semesterLabel: 'الفصل الدراسي الأول',
+        fullLabel: 'الاختبار التكميلي - الفصل الدراسي الأول',
+        shortLabel: 'تكميلي ف1'
+      };
+    case 'REMIDI_SEM2':
+      return {
+        examTypeLabel: 'الاختبار التكميلي',
+        semesterLabel: 'الفصل الدراسي الثاني',
+        fullLabel: 'الاختبار التكميلي - الفصل الدراسي الثاني',
+        shortLabel: 'تكميلي ف2'
+      };
+  }
+};
+

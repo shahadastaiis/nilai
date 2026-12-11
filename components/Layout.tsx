@@ -20,12 +20,29 @@ const Layout: React.FC<LayoutProps> = ({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const cleanUserId = String(user.id || '').trim().toLowerCase();
+  const isExamOnlyAdmin =
+    user.role === Role.ADMIN_SOAL ||
+    user.role === Role.ADMIN_SOAL_PUTRI ||
+    cleanUserId.includes('adminsoal') ||
+    cleanUserId.includes('admin_soal');
+  const isFemaleExamAdmin =
+    user.role === Role.ADMIN_SOAL_PUTRI ||
+    (isExamOnlyAdmin &&
+      (user.gender === 'FEMALE' ||
+        cleanUserId.includes('putri') ||
+        cleanUserId.includes('banat')));
+
   const getRoleLabel = () => {
+    if (isFemaleExamAdmin) return 'إدارة الأسئلة والاختبارات (قسم البنات)';
+    if (isExamOnlyAdmin) return 'إدارة الأسئلة والاختبارات (قسم البنين)';
     switch(user.role) {
       case Role.LECTURER: return 'عضو هيئة التدريس';
       case Role.STUDENT: return 'طالب';
       case Role.ADMIN: return 'الإدارة العامة';
       case Role.ADMIN_PUTRI: return 'إدارة قسم البنات';
+      case Role.ADMIN_SOAL: return 'إدارة الأسئلة والاختبارات (قسم البنين)';
+      case Role.ADMIN_SOAL_PUTRI: return 'إدارة الأسئلة والاختبارات (قسم البنات)';
       default: return '';
     }
   };
@@ -48,7 +65,7 @@ const Layout: React.FC<LayoutProps> = ({
   };
 
   const activeGroup = getActiveGroup();
-  const isAdmin = user.role === Role.ADMIN || user.role === Role.ADMIN_PUTRI;
+  const isAdmin = user.role === Role.ADMIN || user.role === Role.ADMIN_PUTRI || isExamOnlyAdmin;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col lg:flex-row font-tajawal text-slate-800" dir="rtl">
@@ -176,7 +193,7 @@ const Layout: React.FC<LayoutProps> = ({
       {/* --- MOBILE & TABLET TOP BAR (< lg) --- */}
       <header className="lg:hidden sticky top-0 left-0 right-0 h-14 bg-white/95 backdrop-blur-md z-40 flex items-center justify-between px-3.5 sm:px-5 border-b border-slate-200/80 shadow-2xs">
         <div className="flex items-center gap-2.5 min-w-0">
-          {navItems.length > 0 && (
+          {!isExamOnlyAdmin && navItems.length > 1 && (
             <button
               onClick={() => setMobileMenuOpen(true)}
               className="w-9 h-9 flex items-center justify-center rounded-xl bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#064E3B] active:scale-95 transition-all shrink-0"
@@ -222,7 +239,7 @@ const Layout: React.FC<LayoutProps> = ({
       </header>
 
       {/* --- MOBILE & TABLET SLIDE-OVER DRAWER (< lg) --- */}
-      {mobileMenuOpen && navItems.length > 0 && (
+      {mobileMenuOpen && !isExamOnlyAdmin && navItems.length > 1 && (
         <div className="lg:hidden fixed inset-0 z-50 flex">
           <div
             className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
@@ -296,7 +313,7 @@ const Layout: React.FC<LayoutProps> = ({
 
       {/* --- CONTENT AREA --- */}
       <main 
-        className={`flex-1 flex flex-col transition-all duration-200 min-h-[calc(100vh-3.5rem)] lg:min-h-screen pb-24 lg:pb-6
+        className={`flex-1 flex flex-col transition-all duration-200 min-h-[calc(100vh-3.5rem)] lg:min-h-screen ${isAdmin && !isExamOnlyAdmin ? 'pb-24' : 'pb-6'} lg:pb-6
         ${sidebarCollapsed ? 'lg:mr-20' : 'lg:mr-60'}`}
       >
         {topBarContent && (
@@ -317,7 +334,7 @@ const Layout: React.FC<LayoutProps> = ({
       </main>
 
       {/* --- MOBILE & TABLET BOTTOM NAVIGATION --- */}
-      {isAdmin && (
+      {isAdmin && !isExamOnlyAdmin && navItems.length > 1 && (
         <nav className="lg:hidden fixed bottom-2.5 left-3 right-3 max-w-md mx-auto bg-white/95 backdrop-blur-xl border border-slate-200/90 rounded-2xl z-40 flex justify-around items-center p-1.5 shadow-lg">
           {mobileTabs.map(tab => (
             <button 

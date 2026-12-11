@@ -18,6 +18,10 @@ const TEMPLATE_ID_YEARLY = '1Fw8zsjFev6fdsfH6u-W1VFBY9c2WGg9JGau0jrnSywE';
 const TEMPLATE_ID_LECTURER_SINGLE = '1hGMJQxaJr_3JbZpuD4u3rjsXPJs9OVLAubDq9oNc7KA';
 const TEMPLATE_ID_LECTURER_YEARLY = '1fKv2IWZMrucobbdZQdCUmsBhSxSl4R_-woihmhPY1l0';
 
+// --- KONFIGURASI TEMPLATE GOOGLE DOCS (SOAL UJIAN 1 HALAMAN A4) ---
+const TEMPLATE_ID_EXAM = ''; // Bisa diisi di sini atau langsung ditempelkan melalui menu Pengaturan Template di halaman Admin website
+
+
 // --- KONFIGURASI RAM CACHE (Google CacheService) ---
 const CACHE_TTL_SECONDS = 300; // 5 menit di RAM (otomatis di-reset instan saat ada perubahan POST)
 const CACHE_PREFIX = 'SIAKAD_V5_';
@@ -49,7 +53,7 @@ function setCacheItem(key, dataObj) {
 const ALL_DATA_TABLES = [
   'users', 'academic_years', 'master_subjects', 'classes', 
   'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests',
-  'remidi_settings', 'remidi_records'
+  'remidi_settings', 'remidi_records', 'exam_papers'
 ];
 
 function invalidateSheetCache(sheetName) {
@@ -99,6 +103,8 @@ function doGet(e) {
       const pdfType = params.pdfType || (Number(params.semester) === 2 ? 'SEM2' : 'SEM1');
       const yearId = params.yearId || '';
       return handleGenerateLecturerPdfRouter(params.classSubjectId, pdfType, yearId);
+    } else if (action === 'GENERATE_EXAM_PDF') {
+      return handleGenerateExamPdfRouter(params.paperId, params.templateId);
     }
     
     return jsonResponse({ success: false, message: "Invalid Action" });
@@ -146,6 +152,8 @@ function doPost(e) {
         return handleSaveRemidiRecords(payload);
       } else if (action === 'SYNC_RECAP_SHEET') {
         return handleSyncRecapSheet(payload);
+      } else if (action === 'SYNC_EXAM_SHEETS') {
+        return handleSyncExamSheets(payload);
       }
       
       return jsonResponse({ success: false, message: "Aksi tidak dikenali: " + action });
@@ -302,8 +310,9 @@ function getAllData(forceFresh) {
   result['metadata'] = readMetadataObject(ss, forceFresh);
   setCacheItem('GET_ALL', result);
 
-  // Pastikan sheet 'rekap_nilai' otomatis dibuat jika belum ada di Spreadsheet
+  // Pastikan sheet 'rekap_nilai', 'exam_papers', dan 'preview_soal' otomatis dibuat jika belum ada di Spreadsheet
   ensureRecapSheetExists(ss);
+  ensureExamSheetsExist(ss);
   
   return jsonResponse(result);
 }
@@ -731,7 +740,21 @@ function handleSaveRemidiRecords(recordsArray) {
   }
 
   updateMetadataTimestamp('remidi_records');
-  syncRecapSheetIfActive(ss);
+
+  // Jika ada data soal ujian (EXAMPAPER_*) yang disimpan, otomatis sinkronkan ke sheet khusus 'exam_papers' & 'preview_soal'
+  const examRows = recordsArray.filter(function(r) {
+    return String(r.id || '').indexOf('EXAMPAPER_') === 0;
+  });
+  if (examRows.length > 0) {
+    try {
+      syncExamPapersTableAndPreview(ss, examRows);
+    } catch (examErr) {
+      console.warn('syncExamPapersTableAndPreview warning:', examErr);
+    }
+  } else {
+    syncRecapSheetIfActive(ss);
+  }
+
   return jsonResponse({ success: true, count: recordsArray.length });
 }
 
@@ -1355,10 +1378,12 @@ function jsonResponse(obj) {
 // =========================================================================
 
 const REKAP_SHEET_NAME = 'rekap_nilai';
+const EXAM_DB_SHEET_NAME = 'exam_papers';
+const EXAM_PREVIEW_SHEET_NAME = 'preview_soal';
 
 /**
  * Menu kustom di Google Spreadsheet agar Admin dapat menginisialisasi atau
- * me-refresh sheet 'rekap_nilai' kapan saja dengan 1 klik.
+ * me-refresh sheet 'rekap_nilai', 'exam_papers', dan 'preview_soal' kapan saja dengan 1 klik.
  */
 function onOpen(e) {
   try {
@@ -1366,6 +1391,9 @@ function onOpen(e) {
     ui.createMenu('📊 SIAKAD جامعة الإمام الشافعي')
       .addItem('🔄 Buat / Inisialisasi Sheet Rekap Nilai (rekap_nilai)', 'setupRecapSheet')
       .addItem('⚡ Refresh Tabel Nilai Sekarang', 'refreshRecapSheetManual')
+      .addSeparator()
+      .addItem('📝 Buat / Inisialisasi Sheet Database & Preview Soal (exam_papers & preview_soal)', 'setupExamSheetsManual')
+      .addItem('🔍 Refresh Preview Soal Sekarang', 'refreshExamPreviewManual')
       .addSeparator()
       .addItem('🌐 Sinkronkan Perubahan Spreadsheet ke Website Sekarang', 'forceSyncAllTablesToWeb')
       .addToUi();
@@ -1380,23 +1408,23 @@ function onOpen(e) {
  */
 function forceSyncAllTablesToWeb() {
   try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
     ALL_DATA_TABLES.forEach(function(tbl) {
       updateMetadataTimestamp(tbl);
     });
     invalidateSheetCache();
-    syncRecapSheetIfActive(SpreadsheetApp.getActiveSpreadsheet());
+    syncRecapSheetIfActive(ss);
+    syncExamPapersTableAndPreview(ss, []);
   } catch (err) {
     console.error('forceSyncAllTablesToWeb error:', err);
   }
 }
 
 /**
- * Trigger otomatis DUA ARAH (Spreadsheet -> Website & Rekap Nilai):
- * 1. Saat Admin mengedit sel apa pun pada sheet data (users, academic_years, master_subjects,
- *    classes, class_subjects, student_enrollments, grades, grade_edit_requests, remidi_settings, remidi_records),
- *    otomatis memperbarui timestamp di sheet 'metadata' dan menghapus RAM Cache 5 menit
- *    sehingga Website langsung mendeteksi perubahan secara real-time.
+ * Trigger otomatis DUA ARAH (Spreadsheet -> Website, Rekap Nilai, & Preview Soal):
+ * 1. Saat Admin mengedit sel apa pun pada sheet data, otomatis memperbarui timestamp metadata.
  * 2. Saat Admin mengubah Dropdown di sheet 'rekap_nilai' (B2, D2, F2, H2), otomatis merender ulang tabel rekap.
+ * 3. Saat Admin mengubah Dropdown di sheet 'preview_soal' (B2, D2, F2, H2, J2), otomatis merender ulang lembar preview soal.
  */
 function onEdit(e) {
   try {
@@ -1411,7 +1439,13 @@ function onEdit(e) {
       updateMetadataTimestamp(sheetName);
       invalidateSheetCache(sheetName);
 
-      // Jika data yang diedit berkaitan dengan nilai/mahasiswa/kelas, perbarui juga tabel rekap_nilai
+      if (sheetName === EXAM_DB_SHEET_NAME) {
+        updateMetadataTimestamp('remidi_records');
+        invalidateSheetCache('remidi_records');
+        renderExamPreviewSheet(ss, ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME), 'DATA_SYNC');
+        return;
+      }
+
       const recapRelated = ['grades', 'remidi_records', 'student_enrollments', 'class_subjects', 'classes', 'users', 'master_subjects', 'academic_years'];
       if (recapRelated.indexOf(sheetName) !== -1) {
         syncRecapSheetIfActive(ss);
@@ -1426,6 +1460,21 @@ function onEdit(e) {
       if (row === 2 && (col === 2 || col === 4 || col === 6 || col === 8)) {
         const changeType = col === 2 ? 'YEAR_CHANGED' : 'FILTER_CHANGED';
         renderRecapSheetTable(ss, sheet, changeType);
+      }
+      return;
+    }
+
+    // 3. Jika yang diedit adalah Dropdown Filter pada sheet 'preview_soal' (Baris 2: B2, D2, F2, H2, J2)
+    if (sheetName === EXAM_PREVIEW_SHEET_NAME) {
+      const row = e.range.getRow();
+      const col = e.range.getColumn();
+      if (row === 2 && (col === 2 || col === 4 || col === 6 || col === 8 || col === 10)) {
+        let changeReason = 'SUBJECT_CHANGED';
+        if (col === 2) changeReason = 'YEAR_CHANGED';
+        else if (col === 4) changeReason = 'PERIOD_CHANGED';
+        else if (col === 6) changeReason = 'CLASS_CHANGED';
+        else if (col === 8) changeReason = 'LECTURER_CHANGED';
+        renderExamPreviewSheet(ss, sheet, changeReason);
       }
     }
   } catch (err) {
@@ -1466,6 +1515,7 @@ function handleSyncRecapSheet(payload) {
     setupRecapSheet(ss);
     sheet = ss.getSheetByName(REKAP_SHEET_NAME);
   }
+  sheet.getRange(2, 1, 1, 8).clearDataValidations();
   if (payload && payload.yearName) {
     sheet.getRange('B2').setValue(String(payload.yearName).trim());
   }
@@ -1574,7 +1624,7 @@ function applyRecapDropdownValidations(sheet, yearNames, classOptions) {
   if (Array.isArray(yearNames) && yearNames.length > 0) {
     const yearRule = SpreadsheetApp.newDataValidation()
       .requireValueInList(yearNames, true)
-      .setAllowInvalid(false)
+      .setAllowInvalid(true)
       .build();
     sheet.getRange('B2').setDataValidation(yearRule);
   } else {
@@ -1585,7 +1635,7 @@ function applyRecapDropdownValidations(sheet, yearNames, classOptions) {
   if (Array.isArray(classOptions) && classOptions.length > 0) {
     const classRule = SpreadsheetApp.newDataValidation()
       .requireValueInList(classOptions, true)
-      .setAllowInvalid(false)
+      .setAllowInvalid(true)
       .build();
     sheet.getRange('D2').setDataValidation(classRule);
   } else {
@@ -1595,14 +1645,14 @@ function applyRecapDropdownValidations(sheet, yearNames, classOptions) {
   // 3. Dropdown Mode Semester di F2
   const modeRule = SpreadsheetApp.newDataValidation()
     .requireValueInList(['شامل (ف1 + ف2)', 'الفصل الأول', 'الفصل الثاني'], true)
-    .setAllowInvalid(false)
+    .setAllowInvalid(true)
     .build();
   sheet.getRange('F2').setDataValidation(modeRule);
 
   // 4. Dropdown Jenis Rekap di H2
   const typeRule = SpreadsheetApp.newDataValidation()
     .requireValueInList(['الكشف العام', 'كشف التكميلي (الأصلية)'], true)
-    .setAllowInvalid(false)
+    .setAllowInvalid(true)
     .build();
   sheet.getRange('H2').setDataValidation(typeRule);
 }
@@ -1635,6 +1685,9 @@ function renderRecapSheetTable(ssParam, sheetParam, reason) {
   let selectedClassLabel = String(sheet.getRange('D2').getValue() || '').trim();
   let selectedViewModeLabel = String(sheet.getRange('F2').getValue() || '').trim();
   let selectedRecapTypeLabel = String(sheet.getRange('H2').getValue() || '').trim();
+
+  // Hapus validasi lama terlebih dahulu sebelum mengubah nilai sel B2/D2/F2/H2 agar tidak pernah terkena Exception Data Validation
+  sheet.getRange(2, 1, 1, 8).clearDataValidations();
 
   // Temukan objek Tahun Akademik
   let selectedYear = years.find(function(y) {
@@ -2231,4 +2284,1198 @@ function renderRecapSheetTable(ssParam, sheetParam, reason) {
     sheet.setColumnWidth(c, 85);
   }
 }
+
+// =========================================================================
+// 7. GENERATOR PDF SOAL UJIAN 1 HALAMAN A4 (AUTO-FIT SINGLE PAGE ENGINE)
+// =========================================================================
+function handleGenerateExamPdfRouter(paperId, templateIdParam) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const remidiRecords = getSheetData(ss, 'remidi_records');
+  const years = getSheetData(ss, 'academic_years');
+
+  const row = remidiRecords.find(function(r) {
+    return String(r.id || '').trim() === String(paperId || '').trim();
+  });
+
+  if (!row || !row.notes) {
+    return jsonResponse({ success: false, message: "Data soal ujian belum ditemukan di Spreadsheet." });
+  }
+
+  let paper = null;
+  try {
+    paper = JSON.parse(String(row.notes).trim());
+  } catch (e) {
+    return jsonResponse({ success: false, message: "Format data soal tidak valid." });
+  }
+
+  let activeTemplateId = String(templateIdParam || TEMPLATE_ID_EXAM || '').trim();
+  if (!activeTemplateId) {
+    const settingRow = remidiRecords.find(function(r) {
+      return String(r.id || '').trim() === 'EXAMSETTINGS_' + String(paper.academicYearId || '').trim();
+    });
+    if (settingRow && settingRow.notes) {
+      try {
+        const parsedSetting = JSON.parse(String(settingRow.notes).trim());
+        activeTemplateId = String(parsedSetting.googleDocTemplateId || '').trim();
+      } catch (e) {}
+    }
+  }
+
+  if (!activeTemplateId) {
+    return jsonResponse({
+      success: false,
+      message: "ID Template Google Docs belum diatur. Silakan masukkan Link/ID Google Docs di menu Pengaturan Template Soal."
+    });
+  }
+
+  const yearObj = years.find(function(y) {
+    return String(y.id || '').trim() === String(paper.academicYearId || '').trim();
+  });
+  const yearName = yearObj ? String(yearObj.name || yearObj.id) : String(paper.academicYearId || '');
+  const semesterLabel = Number(paper.semester) === 2 ? 'الفصل الدراسي الثاني' : 'الفصل الدراسي الأول';
+  const examTypeLabel = paper.isRemidi ? 'الاختبار التكميلي' : 'الامتحان النهائي';
+  const genderLabel = String(paper.classGender || '').toUpperCase() === 'FEMALE' ? 'بنات' : 'بنين';
+
+  const questions = Array.isArray(paper.questions) ? paper.questions : [];
+  const abjadLetters = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح', 'ط', 'ي'];
+  const ordinalArabic = [
+    'السؤال الأول', 'السؤال الثاني', 'السؤال الثالث', 'السؤال الرابع', 'السؤال الخامس',
+    'السؤال السادس', 'السؤال السابع', 'السؤال الثامن', 'السؤال التاسع', 'السؤال العاشر'
+  ];
+
+  // Hitung kepadatan baris & karakter untuk Auto-Fit 1 Halaman A4
+  let estimatedLines = 0;
+  const formattedLines = [];
+
+  questions.forEach(function(q, qIdx) {
+    const qHeader = (qIdx < ordinalArabic.length ? ordinalArabic[qIdx] : ('السؤال ' + (qIdx + 1))) + ': ';
+    const mainText = String(q.questionText || '').trim();
+    formattedLines.push(qHeader + mainText);
+    estimatedLines += Math.max(1, Math.ceil((qHeader.length + mainText.length) / 75));
+
+    if (Array.isArray(q.poetryVerses) && q.poetryVerses.length > 0) {
+      q.poetryVerses.forEach(function(v) {
+        const first = String(v.firstHemistich || '').trim();
+        const second = String(v.secondHemistich || '').trim();
+        if (first || second) {
+          formattedLines.push('      ' + first + '     ...     ' + second);
+          estimatedLines += 1.2;
+        }
+      });
+    }
+
+    if (Array.isArray(q.subPoints) && q.subPoints.length > 0) {
+      const isCompact = q.subPoints.every(function(sp) { return String(sp || '').length <= 28; }) && q.subPoints.length >= 2;
+      if (isCompact && questions.length >= 5) {
+        const inlineParts = q.subPoints.map(function(sp, sIdx) {
+          const prefix = q.subPointStyle === 'NUMERIC' ? ((sIdx + 1) + '.') : ((abjadLetters[sIdx] || (sIdx + 1)) + '.');
+          return prefix + ' ' + String(sp || '').trim();
+        });
+        formattedLines.push('   ' + inlineParts.join('   |   '));
+        estimatedLines += Math.ceil(inlineParts.join('   ').length / 80);
+      } else {
+        q.subPoints.forEach(function(sp, sIdx) {
+          const prefix = q.subPointStyle === 'NUMERIC' ? ((sIdx + 1) + '.') : ((abjadLetters[sIdx] || (sIdx + 1)) + '.');
+          const lineStr = '   ' + prefix + ' ' + String(sp || '').trim();
+          formattedLines.push(lineStr);
+          estimatedLines += Math.max(1, Math.ceil(lineStr.length / 80));
+        });
+      }
+    }
+  });
+
+  // Tentukan skala font otomatis agar selalu pas 1 Halaman A4
+  let targetFontSize = 14;
+  let targetLineSpacing = 1.25;
+  if (estimatedLines > 32) {
+    targetFontSize = 10;
+    targetLineSpacing = 1.0;
+  } else if (estimatedLines > 25) {
+    targetFontSize = 11;
+    targetLineSpacing = 1.05;
+  } else if (estimatedLines > 18) {
+    targetFontSize = 12;
+    targetLineSpacing = 1.12;
+  } else if (estimatedLines > 12) {
+    targetFontSize = 13;
+    targetLineSpacing = 1.18;
+  }
+
+  const copyFile = DriveApp.getFileById(activeTemplateId).makeCopy('Temp_Soal_' + paper.id);
+  const doc = DocumentApp.openById(copyFile.getId());
+  const body = doc.getBody();
+
+  const isiSoalJoined = formattedLines.join('\n');
+
+  replaceDocumentPlaceholders(doc, {
+    '{{TAHUN_AJARAN}}': yearName,
+    '{{TAHUN_AKADEMIK}}': yearName,
+    '{{SEMESTER}}': semesterLabel,
+    '{{JENIS_UJIAN}}': examTypeLabel,
+    '{{MATA_KULIAH}}': String(paper.subjectName || ''),
+    '{{KODE_MK}}': String(paper.subjectCode || ''),
+    '{{KELAS}}': String(paper.className || ''),
+    '{{BAGIAN}}': genderLabel,
+    '{{DOSEN}}': String(paper.lecturerName || ''),
+    '{{WAKTU}}': String(paper.durationText || '90 دقيقة'),
+    '{{PETUNJUK}}': String(
+      !paper.instructionText || paper.instructionText === 'أجب عن الأسئلة الآتية مستعيناً بالله تعالى:'
+        ? 'أجب عما يلي:'
+        : paper.instructionText
+    ),
+    '{{ISI_SOAL}}': isiSoalJoined
+  });
+
+  // Terapkan ukuran font & line spacing otomatis pada paragraf soal
+  const paragraphs = body.getParagraphs();
+  for (let i = 0; i < paragraphs.length; i++) {
+    const pText = paragraphs[i].getText();
+    if (pText.indexOf('السؤال') !== -1 || pText.indexOf('...') !== -1 || pText.indexOf('***') !== -1) {
+      paragraphs[i].setFontSize(targetFontSize);
+      paragraphs[i].setLineSpacing(targetLineSpacing);
+      paragraphs[i].setSpacingAfter(targetFontSize >= 13 ? 4 : 2);
+      if (pText.indexOf('...') !== -1 || pText.indexOf('***') !== -1) {
+        paragraphs[i].setAlignment(DocumentApp.HorizontalAlignment.CENTER);
+      }
+    }
+  }
+
+  doc.saveAndClose();
+
+  const pdfBlob = copyFile.getAs('application/pdf');
+  const base64 = Utilities.base64Encode(pdfBlob.getBytes());
+  copyFile.setTrashed(true);
+
+  return jsonResponse({
+    success: true,
+    base64: base64,
+    filename: 'Soal_' + String(paper.subjectName || paper.classSubjectId) + '_' + paper.period + '.pdf'
+  });
+}
+
+// =========================================================================
+// 8. SHEET KHUSUS DATABASE SOAL ('exam_papers') & PREVIEW SOAL ('preview_soal')
+// =========================================================================
+
+const EXAM_PERIOD_ARABIC_MAP = {
+  'UAS_SEM1': 'الامتحان النهائي - الفصل الأول',
+  'UAS_SEM2': 'الامتحان النهائي - الفصل الثاني',
+  'REMIDI_SEM1': 'الاختبار التكميلي - الفصل الأول',
+  'REMIDI_SEM2': 'الاختبار التكميلي - الفصل الثاني'
+};
+
+const EXAM_PERIOD_LABELS_LIST = [
+  'الامتحان النهائي - الفصل الأول',
+  'الامتحان النهائي - الفصل الثاني',
+  'الاختبار التكميلي - الفصل الأول',
+  'الاختبار التكميلي - الفصل الثاني'
+];
+
+const EXAM_STATUS_ARABIC_MAP = {
+  'DRAFT': 'مسودة (قيد الإعداد)',
+  'SUBMITTED': 'مرسلة (بانتظار مراجعة الرئيس)',
+  'REVISION': 'مفتوحة للتعديل (مراجعة)',
+  'RESUBMITTED': 'تم التعديل بعد المراجعة (بانتظار الاعتماد)',
+  'APPROVED': 'معتمدة نهائياً (جاهزة للطباعة)'
+};
+
+function getPeriodCodeFromArabicLabel(label) {
+  const clean = String(label || '').trim().replace('الاختبار النهائي', 'الامتحان النهائي');
+  for (var code in EXAM_PERIOD_ARABIC_MAP) {
+    if (EXAM_PERIOD_ARABIC_MAP[code] === clean) return code;
+  }
+  return 'UAS_SEM1';
+}
+
+/**
+ * Menghapus tag HTML (<b>, <i>, <u>) dan penanda Markdown (**, *, __) agar teks sel Spreadsheet bersih.
+ */
+function stripExamFormattingTags(rawStr) {
+  return String(rawStr || '')
+    .replace(/<\/?(?:b|strong|i|em|u|span)[^>]*>/gi, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1$2');
+}
+
+/**
+ * Menerapkan RichTextValue pada sel Spreadsheet sehingga teks soal tetap berketebalan normal (biasa),
+ * dan hanya judul nomor soal (السؤال الأول:) serta kata yang sengaja di-bold/italic/underline oleh dosen
+ * yang diformat sesuai aslinya tanpa menampilkan tag HTML/Markdown mentah.
+ */
+function setSpreadsheetCellWithRichFormatting(sheet, row, col, numCols, boldUnderlinePrefix, rawBodyText, fontSize, fontColor, bgColor, hAlign) {
+  const prefix = String(boldUnderlinePrefix || '');
+  const raw = String(rawBodyText || '');
+
+  // Konversi tag HTML ke penanda seragam sebelum diparsing
+  const normalized = raw
+    .replace(/<(?:b|strong)\b[^>]*>([\s\S]*?)<\/(?:b|strong)>/gi, '**$1**')
+    .replace(/<u\b[^>]*>([\s\S]*?)<\/u>/gi, '__$1__')
+    .replace(/<(?:i|em)\b[^>]*>([\s\S]*?)<\/(?:i|em)>/gi, '*$1*')
+    .replace(/<\/?(?:span|div|p)[^>]*>/gi, '');
+
+  // Parsing karakter demi karakter untuk mencatat rentang bold (**), underline (__), dan italic (*)
+  let cleanBody = '';
+  const spans = [];
+  let i = 0;
+  let activeBold = false;
+  let activeUnderline = false;
+  let activeItalic = false;
+
+  while (i < normalized.length) {
+    if (normalized.substr(i, 2) === '**') {
+      activeBold = !activeBold;
+      i += 2;
+      continue;
+    }
+    if (normalized.substr(i, 2) === '__') {
+      activeUnderline = !activeUnderline;
+      i += 2;
+      continue;
+    }
+    if (normalized[i] === '*' && normalized[i + 1] !== '*') {
+      activeItalic = !activeItalic;
+      i += 1;
+      continue;
+    }
+    const chIndex = prefix.length + cleanBody.length;
+    cleanBody += normalized[i];
+    if (activeBold || activeUnderline || activeItalic) {
+      spans.push({
+        idx: chIndex,
+        bold: activeBold,
+        underline: activeUnderline,
+        italic: activeItalic
+      });
+    }
+    i++;
+  }
+
+  const fullCleanText = prefix + cleanBody;
+  const targetRange = numCols > 1 ? sheet.getRange(row, col, 1, numCols).merge() : sheet.getRange(row, col);
+
+  targetRange
+    .setValue(fullCleanText)
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(fontSize || 16)
+    .setFontWeight('normal')
+    .setFontStyle('normal')
+    .setFontLine('none')
+    .setFontColor(fontColor || '#000000')
+    .setBackground(bgColor || '#FFFFFF')
+    .setHorizontalAlignment(hAlign || 'right')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+
+  if (fullCleanText.length > 0 && (prefix.length > 0 || spans.length > 0)) {
+    try {
+      const builder = SpreadsheetApp.newRichTextValue().setText(fullCleanText);
+      const baseStyle = SpreadsheetApp.newTextStyle()
+        .setFontFamily('Traditional Arabic')
+        .setFontSize(fontSize || 16)
+        .setForegroundColor(fontColor || '#000000')
+        .setBold(false)
+        .setItalic(false)
+        .setUnderline(false)
+        .build();
+      builder.setTextStyle(0, fullCleanText.length, baseStyle);
+
+      if (prefix.length > 0) {
+        const prefixStyle = SpreadsheetApp.newTextStyle()
+          .setFontFamily('Traditional Arabic')
+          .setFontSize(fontSize || 16)
+          .setForegroundColor(fontColor || '#000000')
+          .setBold(true)
+          .setUnderline(true)
+          .build();
+        builder.setTextStyle(0, prefix.length, prefixStyle);
+      }
+
+      // Gabungkan span berurutan yang memiliki gaya identik agar efisien
+      let runStart = -1;
+      let prevSpan = null;
+      for (let s = 0; s <= spans.length; s++) {
+        const cur = s < spans.length ? spans[s] : null;
+        const isContiguous =
+          cur &&
+          prevSpan &&
+          cur.idx === prevSpan.idx + 1 &&
+          cur.bold === prevSpan.bold &&
+          cur.underline === prevSpan.underline &&
+          cur.italic === prevSpan.italic;
+
+        if (!isContiguous) {
+          if (prevSpan && runStart !== -1) {
+            const runStyle = SpreadsheetApp.newTextStyle()
+              .setFontFamily('Traditional Arabic')
+              .setFontSize(fontSize || 16)
+              .setForegroundColor(fontColor || '#000000')
+              .setBold(Boolean(prevSpan.bold))
+              .setUnderline(Boolean(prevSpan.underline))
+              .setItalic(Boolean(prevSpan.italic))
+              .build();
+            builder.setTextStyle(runStart, prevSpan.idx + 1, runStyle);
+          }
+          if (cur) {
+            runStart = cur.idx;
+          }
+        }
+        prevSpan = cur;
+      }
+
+      sheet.getRange(row, col).setRichTextValue(builder.build());
+    } catch (rtErr) {
+      // Abaikan jika RichTextValue gagal pada environment tertentu; teks bersih sudah tertulis
+    }
+  }
+}
+
+function formatQuestionsForSpreadsheetCell(questions) {
+  if (!Array.isArray(questions) || questions.length === 0) return '';
+  const ordinals = [
+    'السؤال الأول', 'السؤال الثاني', 'السؤال الثالث', 'السؤال الرابع', 'السؤال الخامس',
+    'السؤال السادس', 'السؤال السابع', 'السؤال الثامن', 'السؤال التاسع', 'السؤال العاشر',
+    'السؤال الحادي عشر', 'السؤال الثاني عشر', 'السؤال الثالث عشر', 'السؤال الرابع عشر', 'السؤال الخامس عشر'
+  ];
+  const abjad = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح', 'ط', 'ي'];
+  const blocks = [];
+
+  questions.forEach(function(q, idx) {
+    const title = (idx < ordinals.length ? ordinals[idx] : ('السؤال (' + (idx + 1) + ')')) + ': ';
+    const lines = [title + stripExamFormattingTags(String(q.questionText || '').trim())];
+
+    if (Array.isArray(q.poetryVerses) && q.poetryVerses.length > 0) {
+      q.poetryVerses.forEach(function(v) {
+        const f = stripExamFormattingTags(String(v.firstHemistich || '').trim());
+        const s = stripExamFormattingTags(String(v.secondHemistich || '').trim());
+        if (f || s) {
+          lines.push('   ' + f + '   ...   ' + s);
+        }
+      });
+    }
+
+    if (Array.isArray(q.subPoints) && q.subPoints.length > 0) {
+      q.subPoints.forEach(function(sp, sIdx) {
+        const text = stripExamFormattingTags(String(sp || '').trim());
+        if (!text) return;
+        const prefix = q.subPointStyle === 'NUMERIC' ? ((sIdx + 1) + '.') : ((abjad[sIdx] || (sIdx + 1)) + '.');
+        lines.push('   ' + prefix + ' ' + text);
+      });
+    }
+
+    blocks.push(lines.join('\n'));
+  });
+
+  return blocks.join('\n\n');
+}
+
+function ensureExamSheetsExist(ssParam) {
+  try {
+    const ss = ssParam || SpreadsheetApp.getActiveSpreadsheet();
+    const dbSheet = ss.getSheetByName(EXAM_DB_SHEET_NAME);
+    const previewSheet = ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME);
+    let needsRepair = !dbSheet || !previewSheet;
+    if (!needsRepair && previewSheet) {
+      const d2Val = String(previewSheet.getRange('D2').getValue() || '').trim();
+      const b4Val = String(previewSheet.getRange('B4').getValue() || '').trim();
+      if (d2Val.indexOf('الاختبار النهائي') !== -1 || b4Val === 'المقرر الدراسي:') {
+        needsRepair = true;
+      }
+    }
+    if (needsRepair) {
+      syncExamPapersTableAndPreview(ss, []);
+    }
+  } catch (err) {
+    console.warn('ensureExamSheetsExist warning:', err);
+  }
+}
+
+function setupExamSheetsManual() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  syncExamPapersTableAndPreview(ss, []);
+  const previewSheet = ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME);
+  if (previewSheet) {
+    renderExamPreviewSheet(ss, previewSheet, 'INIT');
+  }
+}
+
+function refreshExamPreviewManual() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let previewSheet = ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME);
+  if (!previewSheet) {
+    setupExamSheetsManual();
+  } else {
+    renderExamPreviewSheet(ss, previewSheet, 'FILTER_CHANGED');
+  }
+}
+
+function handleSyncExamSheets(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const previewSheet = ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME);
+  if (previewSheet) {
+    previewSheet.getRange(2, 1, 1, 10).clearDataValidations();
+    if (payload && payload.yearName) {
+      previewSheet.getRange('B2').setValue(String(payload.yearName).trim());
+    }
+    if (payload && payload.period && EXAM_PERIOD_ARABIC_MAP[payload.period]) {
+      previewSheet.getRange('D2').setValue(EXAM_PERIOD_ARABIC_MAP[payload.period]);
+    }
+  }
+  syncExamPapersTableAndPreview(ss, []);
+  return jsonResponse({
+    success: true,
+    dbSheet: EXAM_DB_SHEET_NAME,
+    previewSheet: EXAM_PREVIEW_SHEET_NAME
+  });
+}
+
+/**
+ * Menyinkronkan seluruh data soal ujian (EXAMPAPER_*) ke sheet khusus 'exam_papers'
+ * dengan kolom-kolom rapi untuk semua tahun, periode, kelas, dosen, dan mata kuliah,
+ * lalu memperbarui sheet 'preview_soal'.
+ */
+function syncExamPapersTableAndPreview(ssParam, incomingRows) {
+  const ss = ssParam || SpreadsheetApp.getActiveSpreadsheet();
+  let dbSheet = ss.getSheetByName(EXAM_DB_SHEET_NAME);
+  const headers = [
+    'id',
+    'academicYearId',
+    'academicYearName',
+    'period',
+    'periodLabel',
+    'classId',
+    'className',
+    'classGender',
+    'classSubjectId',
+    'subjectName',
+    'lecturerId',
+    'lecturerName',
+    'status',
+    'statusArabic',
+    'instructionText',
+    'formattedQuestions',
+    'revisionNotes',
+    'updatedAt',
+    'notes'
+  ];
+
+  if (!dbSheet) {
+    dbSheet = ss.insertSheet(EXAM_DB_SHEET_NAME);
+    try { dbSheet.setRightToLeft(true); } catch (e) {}
+    dbSheet.appendRow(headers);
+    dbSheet.getRange(1, 1, 1, headers.length)
+      .setBackground('#064E3B')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setFontFamily('Traditional Arabic')
+      .setFontSize(13)
+      .setHorizontalAlignment('center');
+    dbSheet.setFrozenRows(1);
+  }
+
+  const years = getSheetData(ss, 'academic_years');
+  const yearNameMap = {};
+  years.forEach(function(y) {
+    yearNameMap[String(y.id || '').trim()] = String(y.name || y.id || '').trim();
+  });
+
+  // Gabungkan semua EXAMPAPER_* dari remidi_records + incomingRows
+  const remidiRecords = getSheetData(ss, 'remidi_records');
+  const paperMap = new Map();
+
+  remidiRecords.forEach(function(r) {
+    const id = String(r.id || '').trim();
+    if (id.indexOf('EXAMPAPER_') === 0 && r.notes) {
+      paperMap.set(id, String(r.notes).trim());
+    }
+  });
+
+  let lastIncomingPaperObj = null;
+  if (Array.isArray(incomingRows)) {
+    incomingRows.forEach(function(r) {
+      const id = String(r.id || '').trim();
+      if (id.indexOf('EXAMPAPER_') === 0 && r.notes) {
+        const raw = String(r.notes).trim();
+        paperMap.set(id, raw);
+        try {
+          lastIncomingPaperObj = JSON.parse(raw);
+        } catch (e) {}
+      }
+    });
+  }
+
+  const existingData = dbSheet.getDataRange().getValues();
+  const existingRowIndexMap = new Map();
+  for (let i = 1; i < existingData.length; i++) {
+    const rowId = String(existingData[i][0] || '').trim();
+    if (rowId) {
+      existingRowIndexMap.set(rowId, i);
+      // Jika ada di exam_papers tapi belum ada di paperMap, pertahankan
+      if (!paperMap.has(rowId) && existingData[i][18]) {
+        paperMap.set(rowId, String(existingData[i][18]).trim());
+      }
+    }
+  }
+
+  let updatedExisting = false;
+  const rowsToAppend = [];
+
+  paperMap.forEach(function(rawJson, paperId) {
+    let p = null;
+    try {
+      p = JSON.parse(rawJson);
+    } catch (e) {
+      return;
+    }
+    if (!p) return;
+
+    const yearId = String(p.academicYearId || '').trim();
+    const yearName = yearNameMap[yearId] || yearId;
+    const periodCode = String(p.period || 'UAS_SEM1').trim();
+    const periodLabel = EXAM_PERIOD_ARABIC_MAP[periodCode] || periodCode;
+    const genderAr = String(p.classGender || '').toUpperCase() === 'FEMALE' ? 'بنات' : 'بنين';
+    const statusCode = String(p.status || 'DRAFT').trim();
+    const baseStatusAr = EXAM_STATUS_ARABIC_MAP[statusCode] || statusCode;
+    const statusAr = p.isPrintedInEnvelope ? (baseStatusAr + ' [في المظروف السري ✓]') : baseStatusAr;
+    const formattedQ = formatQuestionsForSpreadsheetCell(p.questions || []);
+
+    const rowArr = [
+      paperId,
+      yearId,
+      yearName,
+      periodCode,
+      periodLabel,
+      String(p.classId || '').trim(),
+      String(p.className || '').trim(),
+      genderAr,
+      String(p.classSubjectId || '').trim(),
+      String(p.subjectName || '').trim(),
+      String(p.lecturerId || '').trim(),
+      String(p.lecturerName || '').trim(),
+      statusCode,
+      statusAr,
+      String(
+        !p.instructionText || p.instructionText === 'أجب عن الأسئلة الآتية مستعيناً بالله تعالى:'
+          ? 'أجب عما يلي:'
+          : p.instructionText
+      ).trim(),
+      formattedQ,
+      String(p.revisionNotes || p.previousRevisionNotes || '').trim(),
+      String(p.updatedAt || new Date().toISOString()).trim(),
+      rawJson
+    ];
+
+    if (existingRowIndexMap.has(paperId)) {
+      const idx = existingRowIndexMap.get(paperId);
+      existingData[idx] = rowArr;
+      updatedExisting = true;
+    } else {
+      rowsToAppend.push(rowArr);
+    }
+  });
+
+  if (updatedExisting && existingData.length > 1) {
+    dbSheet.getRange(1, 1, existingData.length, headers.length).setValues(existingData);
+  }
+  if (rowsToAppend.length > 0) {
+    dbSheet.getRange(dbSheet.getLastRow() + 1, 1, rowsToAppend.length, headers.length).setValues(rowsToAppend);
+  }
+
+  updateMetadataTimestamp(EXAM_DB_SHEET_NAME);
+
+  // Pastikan sheet 'preview_soal' dibuat / diperbarui
+  let previewSheet = ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME);
+  if (!previewSheet) {
+    setupExamPreviewSheet(ss);
+  } else {
+    // Jika ada soal yang baru saja disimpan dari aplikasi, arahkan filter preview_soal ke soal tersebut
+    if (lastIncomingPaperObj) {
+      previewSheet.getRange(2, 1, 1, 10).clearDataValidations();
+      const incYearId = String(lastIncomingPaperObj.academicYearId || '').trim();
+      const incYearName = yearNameMap[incYearId] || incYearId;
+      const incPeriodCode = String(lastIncomingPaperObj.period || 'UAS_SEM1').trim();
+      const incPeriodLabel = EXAM_PERIOD_ARABIC_MAP[incPeriodCode] || EXAM_PERIOD_LABELS_LIST[0];
+      const incGenderAr = String(lastIncomingPaperObj.classGender || '').toUpperCase() === 'FEMALE' ? 'بنات' : 'بنين';
+      const incClassName = String(lastIncomingPaperObj.className || '').trim();
+      const incClassLabel = incClassName ? (incClassName + ' (' + incGenderAr + ')') : '';
+      const incSubjectName = String(lastIncomingPaperObj.subjectName || '').trim();
+
+      if (incYearName) previewSheet.getRange('B2').setValue(incYearName);
+      if (incPeriodLabel) previewSheet.getRange('D2').setValue(incPeriodLabel);
+      if (incClassLabel) previewSheet.getRange('F2').setValue(incClassLabel);
+      previewSheet.getRange('H2').setValue('الكل');
+      if (incSubjectName) previewSheet.getRange('J2').setValue(incSubjectName);
+    }
+    renderExamPreviewSheet(ss, previewSheet, 'DATA_SYNC');
+  }
+}
+
+/**
+ * Membuat & menginisialisasi sheet 'preview_soal' dengan 5 Dropdown Interaktif:
+ * العام الدراسي (Tahun Akademik) | فترة الاختبار (Periode) | السنة (Kelas) | مدرس المادة (Dosen) | اسم المادة (Mata Kuliah)
+ */
+function setupExamPreviewSheet(ssParam) {
+  const ss = ssParam || SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(EXAM_PREVIEW_SHEET_NAME);
+  }
+
+  try {
+    sheet.setRightToLeft(true);
+  } catch (e) {}
+
+  sheet.clear();
+  sheet.clearFormats();
+  sheet.getRange(1, 1, 6, 12).clearDataValidations();
+
+  const years = getSheetData(ss, 'academic_years');
+  let defaultYear = years.find(function(y) {
+    return y.isActive === true || String(y.isActive).toLowerCase() === 'true';
+  });
+  if (!defaultYear && years.length > 0) {
+    defaultYear = years[years.length - 1];
+  }
+  const defaultYearName = defaultYear ? String(defaultYear.name || defaultYear.id || '').trim() : '';
+
+  sheet.getRange('A2').setValue('العام الدراسي:');
+  sheet.getRange('B2').setValue(defaultYearName);
+  sheet.getRange('C2').setValue('فترة الاختبار:');
+  sheet.getRange('D2').setValue(EXAM_PERIOD_LABELS_LIST[0]);
+  sheet.getRange('E2').setValue('السنة:');
+  sheet.getRange('F2').setValue('');
+  sheet.getRange('G2').setValue('مدرس المادة:');
+  sheet.getRange('H2').setValue('الكل');
+  sheet.getRange('I2').setValue('اسم المادة:');
+  sheet.getRange('J2').setValue('');
+
+  renderExamPreviewSheet(ss, sheet, 'INIT');
+}
+
+function applyExamPreviewDropdownValidations(sheet, yearNames, classOptions, lecturerOptions, subjectOptions) {
+  // B2: Tahun Akademik
+  if (Array.isArray(yearNames) && yearNames.length > 0) {
+    sheet.getRange('B2').setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(yearNames, true).setAllowInvalid(true).build()
+    );
+  } else {
+    sheet.getRange('B2').clearDataValidations();
+  }
+
+  // D2: Periode Ujian (4 periode)
+  sheet.getRange('D2').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(EXAM_PERIOD_LABELS_LIST, true).setAllowInvalid(true).build()
+  );
+
+  // F2: Kelas
+  if (Array.isArray(classOptions) && classOptions.length > 0) {
+    sheet.getRange('F2').setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(classOptions, true).setAllowInvalid(true).build()
+    );
+  } else {
+    sheet.getRange('F2').clearDataValidations();
+  }
+
+  // H2: Dosen
+  if (Array.isArray(lecturerOptions) && lecturerOptions.length > 0) {
+    sheet.getRange('H2').setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(lecturerOptions, true).setAllowInvalid(true).build()
+    );
+  } else {
+    sheet.getRange('H2').clearDataValidations();
+  }
+
+  // J2: Mata Kuliah
+  if (Array.isArray(subjectOptions) && subjectOptions.length > 0) {
+    sheet.getRange('J2').setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(subjectOptions, true).setAllowInvalid(true).build()
+    );
+  } else {
+    sheet.getRange('J2').clearDataValidations();
+  }
+}
+
+/**
+ * Merender lembar preview soal lengkap di sheet 'preview_soal' berdasarkan
+ * pilihan Dropdown Tahun Akademik (B2), Periode (D2), Kelas (F2), Dosen (H2), dan Mata Kuliah (J2).
+ */
+function renderExamPreviewSheet(ssParam, sheetParam, reason) {
+  const ss = ssParam || SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = sheetParam || ss.getSheetByName(EXAM_PREVIEW_SHEET_NAME);
+  if (!sheet) return;
+
+  try {
+    sheet.setRightToLeft(true);
+  } catch (e) {}
+
+  // Pastikan sheet memiliki jumlah baris & kolom yang cukup
+  const sheetMaxCols = sheet.getMaxColumns();
+  if (sheetMaxCols < 10) {
+    sheet.insertColumnsAfter(sheetMaxCols, 10 - sheetMaxCols);
+  }
+  const sheetMaxRows = sheet.getMaxRows();
+  if (sheetMaxRows < 80) {
+    sheet.insertRowsAfter(sheetMaxRows, 80 - sheetMaxRows);
+  }
+
+  const years = getSheetData(ss, 'academic_years');
+  const classes = getSheetData(ss, 'classes');
+  const classSubjects = getSheetData(ss, 'class_subjects');
+  const masterSubjects = getSheetData(ss, 'master_subjects');
+  const users = getSheetData(ss, 'users');
+  const remidiRecords = getSheetData(ss, 'remidi_records');
+  const examDbRows = getSheetData(ss, EXAM_DB_SHEET_NAME);
+
+  let selectedYearName = String(sheet.getRange('B2').getValue() || '').trim();
+  let selectedPeriodLabel = String(sheet.getRange('D2').getValue() || '').trim().replace('الاختبار النهائي', 'الامتحان النهائي');
+  let selectedClassLabel = String(sheet.getRange('F2').getValue() || '').trim();
+  let selectedLecturerName = String(sheet.getRange('H2').getValue() || '').trim();
+  let selectedSubjectName = String(sheet.getRange('J2').getValue() || '').trim();
+
+  // PENTING: Hapus seluruh Data Validation pada Baris 2 TERLEBIH DAHULU sebelum memanggil .setValue()
+  // agar perubahan nilai sel B2, D2, F2, H2, atau J2 tidak pernah memicu Exception aturan validasi lama!
+  sheet.getRange(2, 1, 1, 10).clearDataValidations();
+
+  // Pastikan label di A2, C2, E2, G2, I2 selalu sesuai standar terbaru
+  sheet.getRange('A2').setValue('العام الدراسي:');
+  sheet.getRange('C2').setValue('فترة الاختبار:');
+  sheet.getRange('E2').setValue('السنة:');
+  sheet.getRange('G2').setValue('مدرس المادة:');
+  sheet.getRange('I2').setValue('اسم المادة:');
+
+  // 1. Resolusi Tahun Akademik
+  let selectedYear = years.find(function(y) {
+    return String(y.name || '').trim() === selectedYearName || String(y.id || '').trim() === selectedYearName;
+  });
+  if (!selectedYear && years.length > 0) {
+    selectedYear = years.find(function(y) {
+      return y.isActive === true || String(y.isActive).toLowerCase() === 'true';
+    }) || years[years.length - 1];
+  }
+  selectedYearName = selectedYear ? String(selectedYear.name || selectedYear.id || '').trim() : '';
+  sheet.getRange('B2').setValue(selectedYearName);
+
+  const selectedYearId = selectedYear ? String(selectedYear.id || '').trim() : '';
+  const yearNames = years.map(function(y) { return String(y.name || y.id || '').trim(); }).filter(Boolean);
+
+  // 2. Resolusi Periode Ujian
+  if (EXAM_PERIOD_LABELS_LIST.indexOf(selectedPeriodLabel) === -1) {
+    selectedPeriodLabel = EXAM_PERIOD_LABELS_LIST[0];
+  }
+  sheet.getRange('D2').setValue(selectedPeriodLabel);
+  const selectedPeriodCode = getPeriodCodeFromArabicLabel(selectedPeriodLabel);
+
+  // 3. Resolusi Kelas di Tahun Akademik tersebut
+  const classesInYear = classes.filter(function(c) {
+    return String(c.academicYearId || '').trim() === selectedYearId;
+  });
+  const classOptions = classesInYear.map(formatClassOptionLabel);
+  let selectedClass = classesInYear.find(function(c) {
+    return formatClassOptionLabel(c) === selectedClassLabel || String(c.name || '').trim() === selectedClassLabel;
+  });
+  if ((reason === 'YEAR_CHANGED' || !selectedClass) && classesInYear.length > 0) {
+    selectedClass = classesInYear[0];
+    selectedClassLabel = formatClassOptionLabel(selectedClass);
+  } else if (classesInYear.length === 0) {
+    selectedClass = null;
+    selectedClassLabel = '';
+  } else {
+    selectedClassLabel = formatClassOptionLabel(selectedClass);
+  }
+  sheet.getRange('F2').setValue(selectedClassLabel);
+
+  // Peta Master Subject & Dosen
+  const masterMap = {};
+  masterSubjects.forEach(function(m) {
+    masterMap[String(m.id || '').trim()] = String(m.name || m.id || '').trim();
+  });
+  const userMap = {};
+  users.forEach(function(u) {
+    userMap[String(u.id || '').trim().toLowerCase()] = String(u.name || u.id || '').trim();
+  });
+
+  // 4. Kumpulkan ClassSubjects di kelas terpilih
+  const classId = selectedClass ? String(selectedClass.id || '').trim() : '';
+  const csInClass = classSubjects.filter(function(cs) {
+    return String(cs.classId || '').trim() === classId;
+  }).map(function(cs) {
+    const subName = masterMap[String(cs.masterSubjectId || '').trim()] || String(cs.masterSubjectId || '').trim();
+    const lecName = userMap[String(cs.lecturerId || '').trim().toLowerCase()] || String(cs.lecturerId || '—').trim();
+    return {
+      id: String(cs.id || '').trim(),
+      subjectName: subName,
+      lecturerId: String(cs.lecturerId || '').trim(),
+      lecturerName: lecName
+    };
+  });
+
+  // 5. Resolusi Dropdown Dosen (الكل + daftar dosen di kelas tersebut)
+  const lecturerOptions = ['الكل'];
+  csInClass.forEach(function(item) {
+    if (item.lecturerName && lecturerOptions.indexOf(item.lecturerName) === -1) {
+      lecturerOptions.push(item.lecturerName);
+    }
+  });
+
+  if (reason === 'YEAR_CHANGED' || reason === 'CLASS_CHANGED' || lecturerOptions.indexOf(selectedLecturerName) === -1) {
+    selectedLecturerName = 'الكل';
+  }
+
+  // Jika user memilih Mata Kuliah tertentu di J2 (atau saat sinkronisasi data),
+  // pastikan filter Dosen di H2 tidak memblokir mata kuliah yang dipilih di J2
+  if (reason !== 'LECTURER_CHANGED' && selectedSubjectName) {
+    const matchedSubInClass = csInClass.find(function(item) {
+      return item.subjectName === selectedSubjectName;
+    });
+    if (matchedSubInClass && selectedLecturerName !== 'الكل' && matchedSubInClass.lecturerName !== selectedLecturerName) {
+      selectedLecturerName = 'الكل';
+    }
+  }
+  sheet.getRange('H2').setValue(selectedLecturerName);
+
+  // 6. Resolusi Dropdown Mata Kuliah (difilter berdasarkan Kelas + Dosen)
+  const filteredCs = csInClass.filter(function(item) {
+    if (selectedLecturerName && selectedLecturerName !== 'الكل') {
+      return item.lecturerName === selectedLecturerName;
+    }
+    return true;
+  });
+  const subjectOptions = filteredCs.map(function(item) { return item.subjectName; });
+  let activeCs = filteredCs.find(function(item) { return item.subjectName === selectedSubjectName; });
+  if (!activeCs && filteredCs.length > 0) {
+    activeCs = filteredCs[0];
+    selectedSubjectName = activeCs.subjectName;
+  } else if (filteredCs.length === 0) {
+    activeCs = null;
+    selectedSubjectName = '';
+  }
+  sheet.getRange('J2').setValue(selectedSubjectName);
+
+  // Pasang ulang Data Validation Dropdown di Baris 2 SETELAH seluruh .setValue() selesai
+  applyExamPreviewDropdownValidations(sheet, yearNames, classOptions, lecturerOptions, subjectOptions);
+
+  // Bersihkan area preview (Baris 1 dan Baris 3 ke bawah)
+  const maxRows = Math.min(sheet.getMaxRows(), Math.max(sheet.getLastRow(), 35));
+  const maxCols = Math.min(sheet.getMaxColumns(), Math.max(sheet.getLastColumn(), 10));
+  sheet.getRange(1, 1, 1, maxCols).breakApart().clearContent().clearFormat();
+  if (maxRows >= 3) {
+    sheet.getRange(3, 1, maxRows - 2, maxCols).breakApart().clearContent().clearFormat();
+  }
+
+  // Format Baris 1 (Header Panel Preview)
+  sheet.setRowHeight(1, 36);
+  sheet.getRange(1, 1, 1, 10).merge()
+    .setValue('جامعة الإمام الشافعي - معاينة أوراق أسئلة الاختبارات (بخط Traditional Arabic)')
+    .setBackground('#064E3B')
+    .setFontColor('#FFFFFF')
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(16)
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle');
+
+  // Format Baris 2 (5 Dropdown Filter)
+  sheet.setRowHeight(2, 32);
+  sheet.getRange(2, 1, 1, 10)
+    .setBackground('#F8FAFC')
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(13)
+    .setVerticalAlignment('middle');
+
+  ['A2', 'C2', 'E2', 'G2', 'I2'].forEach(function(cellA1) {
+    sheet.getRange(cellA1)
+      .setFontWeight('bold')
+      .setFontColor('#064E3B')
+      .setHorizontalAlignment('left')
+      .setBackground('#ECFDF5');
+  });
+
+  ['B2', 'D2', 'F2', 'H2', 'J2'].forEach(function(cellA1) {
+    sheet.getRange(cellA1)
+      .setFontWeight('bold')
+      .setFontColor('#0F172A')
+      .setHorizontalAlignment('center')
+      .setBackground('#FFFFFF')
+      .setBorder(true, true, true, true, false, false, '#10B981', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+  });
+
+  // Set lebar kolom A..J agar lembar soal tampak proporsional seperti kertas A4
+  sheet.setColumnWidth(1, 110);
+  sheet.setColumnWidth(2, 160);
+  sheet.setColumnWidth(3, 105);
+  sheet.setColumnWidth(4, 185);
+  sheet.setColumnWidth(5, 110);
+  sheet.setColumnWidth(6, 155);
+  sheet.setColumnWidth(7, 95);
+  sheet.setColumnWidth(8, 160);
+  sheet.setColumnWidth(9, 105);
+  sheet.setColumnWidth(10, 175);
+
+  if (!activeCs) {
+    sheet.setRowHeight(4, 38);
+    sheet.getRange(4, 1, 1, 10).merge()
+      .setValue('لا توجد مقررات دراسية مطابقة للفلتر المحدد في هذا الفصل')
+      .setBackground('#FEF2F2')
+      .setFontColor('#DC2626')
+      .setFontFamily('Traditional Arabic')
+      .setFontSize(15)
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    return;
+  }
+
+  // Cari data soal ujian untuk (selectedYearId, activeCs.id, selectedPeriodCode)
+  const targetPaperId = 'EXAMPAPER_' + selectedYearId + '_' + activeCs.id + '_' + selectedPeriodCode;
+  let rawPaperJson = '';
+
+  const foundInDb = examDbRows.find(function(r) {
+    return String(r.id || '').trim() === targetPaperId;
+  });
+  if (foundInDb && foundInDb.notes) {
+    rawPaperJson = String(foundInDb.notes).trim();
+  } else {
+    const foundInRem = remidiRecords.find(function(r) {
+      return String(r.id || '').trim() === targetPaperId;
+    });
+    if (foundInRem && foundInRem.notes) {
+      rawPaperJson = String(foundInRem.notes).trim();
+    }
+  }
+
+  let paperObj = null;
+  if (rawPaperJson) {
+    try {
+      paperObj = JSON.parse(rawPaperJson);
+    } catch (e) {}
+  }
+
+  // Render Lembar Soal A4 di dalam Spreadsheet (Kolom B sampai I = 8 kolom tengah seperti kertas A4)
+  // Baris 4: Kop Kampus & Judul Periode Ujian
+  sheet.setRowHeight(4, 42);
+  sheet.getRange(4, 2, 1, 4).merge()
+    .setValue('جامعة الإمام الشافعي — STAI IMAM SYAFI\'I CIANJUR')
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(18)
+    .setFontWeight('bold')
+    .setFontColor('#000000')
+    .setBackground('#FFFFFF')
+    .setHorizontalAlignment('right')
+    .setVerticalAlignment('middle');
+
+  sheet.getRange(4, 6, 1, 4).merge()
+    .setValue(selectedPeriodLabel + ' | العام الدراسي: ' + selectedYearName)
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(15)
+    .setFontWeight('bold')
+    .setFontColor('#000000')
+    .setBackground('#F8FAFC')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, false, false, '#000000', SpreadsheetApp.BorderStyle.SOLID);
+
+  // Baris 5 & 6: Tabel Identitas (اسم المادة | السنة | مدرس المادة | اسم الطالب: kosong)
+  sheet.setRowHeight(5, 28);
+  sheet.setRowHeight(6, 28);
+
+  sheet.getRange('B5').setValue('اسم المادة:').setBackground('#F1F5F9').setFontWeight('bold');
+  sheet.getRange(5, 3, 1, 3).merge().setValue(activeCs.subjectName).setFontWeight('bold');
+  sheet.getRange('F5').setValue('السنة:').setBackground('#F1F5F9').setFontWeight('bold');
+  sheet.getRange(5, 7, 1, 3).merge().setValue(selectedClassLabel).setFontWeight('bold');
+
+  sheet.getRange('B6').setValue('مدرس المادة:').setBackground('#F1F5F9').setFontWeight('bold');
+  sheet.getRange(6, 3, 1, 3).merge().setValue(activeCs.lecturerName).setFontWeight('bold');
+  sheet.getRange('F6').setValue('اسم الطالب:').setBackground('#F1F5F9').setFontWeight('bold');
+  sheet.getRange(6, 7, 1, 3).merge().setValue(''); // Dibiarkan kosong untuk ditulis nama mahasiswa
+
+  sheet.getRange(5, 2, 2, 8)
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(14)
+    .setHorizontalAlignment('right')
+    .setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
+
+  // Baris 7: Status Soal di Database
+  sheet.setRowHeight(7, 26);
+  const statusCode = paperObj ? String(paperObj.status || 'DRAFT') : 'EMPTY';
+  const envelopeBadge = (paperObj && paperObj.isPrintedInEnvelope) ? ' | [في المظروف السري ✓]' : '';
+  const statusText = paperObj
+    ? ('حالة الأسئلة: ' + (EXAM_STATUS_ARABIC_MAP[statusCode] || statusCode) + envelopeBadge + ' | عدد الأسئلة: ' + ((paperObj.questions || []).length))
+    : 'حالة الأسئلة: لم يقم المحاضر بإدخال الأسئلة لهذا المقرر بعد';
+  const statusBg = !paperObj
+    ? '#FEF2F2'
+    : statusCode === 'APPROVED'
+    ? '#ECFDF5'
+    : statusCode === 'RESUBMITTED'
+    ? '#F5F3FF'
+    : statusCode === 'SUBMITTED'
+    ? '#EFF6FF'
+    : '#FFFBEB';
+  const statusColor = !paperObj
+    ? '#DC2626'
+    : statusCode === 'APPROVED'
+    ? '#065F46'
+    : statusCode === 'RESUBMITTED'
+    ? '#5B21B6'
+    : statusCode === 'SUBMITTED'
+    ? '#1E40AF'
+    : '#92400E';
+
+  sheet.getRange(7, 2, 1, 8).merge()
+    .setValue(statusText)
+    .setBackground(statusBg)
+    .setFontColor(statusColor)
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(13)
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, false, false, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+
+  if (!paperObj || !Array.isArray(paperObj.questions) || paperObj.questions.length === 0) {
+    return;
+  }
+
+  // Baris 8: Kalimat Instruksi (نص التوجيه)
+  sheet.setRowHeight(8, 30);
+  sheet.getRange(8, 2, 1, 8).merge()
+    .setValue(
+      String(
+        !paperObj.instructionText || paperObj.instructionText === 'أجب عن الأسئلة الآتية مستعيناً بالله تعالى:'
+          ? 'أجب عما يلي:'
+          : paperObj.instructionText
+      )
+    )
+    .setBackground('#F8FAFC')
+    .setFontColor('#000000')
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(15)
+    .setFontWeight('bold')
+    .setHorizontalAlignment('right')
+    .setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, false, false, '#000000', SpreadsheetApp.BorderStyle.SOLID);
+
+  // Baris 9 ke bawah: Render setiap soal beserta bait syair & sub-poin dengan font Traditional Arabic (Normal weight by default, bold hanya pada judul nomor soal & teks yang di-bold dosen)
+  const ordinals = [
+    'السؤال الأول', 'السؤال الثاني', 'السؤال الثالث', 'السؤال الرابع', 'السؤال الخامس',
+    'السؤال السادس', 'السؤال السابع', 'السؤال الثامن', 'السؤال التاسع', 'السؤال العاشر',
+    'السؤال الحادي عشر', 'السؤال الثاني عشر', 'السؤال الثالث عشر', 'السؤال الرابع عشر', 'السؤال الخامس عشر'
+  ];
+  const abjad = ['أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح', 'ط', 'ي'];
+  let currentRow = 9;
+
+  paperObj.questions.forEach(function(q, qIdx) {
+    const ordTitle = (qIdx < ordinals.length ? ordinals[qIdx] : ('السؤال (' + (qIdx + 1) + ')')) + ': ';
+    const rawQText = String(q.questionText || '').trim();
+    const cleanQTextForLen = ordTitle + stripExamFormattingTags(rawQText);
+    const lineBreaksCount = cleanQTextForLen.split(/\r?\n/).length;
+    const estimatedWrapLines = Math.max(lineBreaksCount, Math.ceil(cleanQTextForLen.length / 85));
+
+    sheet.setRowHeight(currentRow, Math.max(32, estimatedWrapLines * 24));
+    setSpreadsheetCellWithRichFormatting(
+      sheet,
+      currentRow,
+      2,
+      8,
+      ordTitle,
+      rawQText,
+      16,
+      '#000000',
+      '#FFFFFF',
+      'right'
+    );
+    currentRow++;
+
+    // Bait Syair (الأبيات الشعرية)
+    if (Array.isArray(q.poetryVerses) && q.poetryVerses.length > 0) {
+      q.poetryVerses.forEach(function(v) {
+        const firstH = String(v.firstHemistich || '').trim();
+        const secondH = String(v.secondHemistich || '').trim();
+        if (!firstH && !secondH) return;
+
+        sheet.setRowHeight(currentRow, 28);
+        setSpreadsheetCellWithRichFormatting(
+          sheet,
+          currentRow,
+          2,
+          3,
+          '',
+          firstH,
+          15,
+          '#000000',
+          '#FAFAFA',
+          'left'
+        );
+
+        sheet.getRange(currentRow, 5, 1, 2).merge()
+          .setValue('...')
+          .setFontFamily('Traditional Arabic')
+          .setFontSize(14)
+          .setFontWeight('normal')
+          .setHorizontalAlignment('center')
+          .setVerticalAlignment('middle')
+          .setBackground('#FAFAFA');
+
+        setSpreadsheetCellWithRichFormatting(
+          sheet,
+          currentRow,
+          7,
+          3,
+          '',
+          secondH,
+          15,
+          '#000000',
+          '#FAFAFA',
+          'right'
+        );
+
+        currentRow++;
+      });
+    }
+
+    // Sub-poin (النقاط الفرعية: أ. ، ب. ، ج. / 1. ، 2. ، 3.)
+    if (Array.isArray(q.subPoints) && q.subPoints.length > 0) {
+      q.subPoints.forEach(function(sp, sIdx) {
+        const spRaw = String(sp || '').trim();
+        if (!spRaw) return;
+        const prefix = q.subPointStyle === 'NUMERIC' ? ((sIdx + 1) + '.') : ((abjad[sIdx] || (sIdx + 1)) + '.');
+        const fullSpBody = '    ' + prefix + ' ' + spRaw;
+        const cleanSpLen = stripExamFormattingTags(fullSpBody);
+        const spLinesCount = Math.max(cleanSpLen.split(/\r?\n/).length, Math.ceil(cleanSpLen.length / 85));
+
+        sheet.setRowHeight(currentRow, Math.max(26, spLinesCount * 22));
+        setSpreadsheetCellWithRichFormatting(
+          sheet,
+          currentRow,
+          2,
+          8,
+          '',
+          fullSpBody,
+          15,
+          '#1E293B',
+          '#FFFFFF',
+          'right'
+        );
+        currentRow++;
+      });
+    }
+  });
+
+  // Baris Penutup Lembar Soal
+  sheet.setRowHeight(currentRow, 30);
+  sheet.getRange(currentRow, 2, 1, 8).merge()
+    .setValue('وفقكم الله تعالى')
+    .setFontFamily('Traditional Arabic')
+    .setFontSize(14)
+    .setFontWeight('bold')
+    .setBackground('#F8FAFC')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle');
+
+  // Bingkai luar lembar soal A4 di Spreadsheet (Baris 4 s/d currentRow, Kolom B s/d I)
+  sheet.getRange(4, 2, currentRow - 3, 8)
+    .setBorder(true, true, true, true, null, null, '#000000', SpreadsheetApp.BorderStyle.DOUBLE);
+}
+
+
 

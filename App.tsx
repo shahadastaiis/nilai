@@ -13,11 +13,210 @@ import {
   startRealtimeSync, 
   stopRealtimeSync,
   setSyncUserRole,
-  hasWarmLocalSnapshot
+  hasWarmLocalSnapshot,
+  getLatestUserById,
+  subscribeToData
 } from './services/mockData';
 import { showSuccess, showError } from './utils/swal';
 
 const ACTIVE_USER_SESSION_KEY = 'STAI_SIAKAD_ACTIVE_USER_V1';
+
+const isDefaultFirstLoginPassword = (u: User | null): boolean => {
+  if (!u) return false;
+  if (u.role !== Role.LECTURER && u.role !== Role.STUDENT) return false;
+  const cleanId = String(u.id || '').trim().toLowerCase();
+  const cleanPass = String(u.password || '').trim().toLowerCase();
+  return !cleanPass || cleanPass === cleanId || cleanPass === '123456';
+};
+
+const FirstLoginPasswordGate: React.FC<{
+  user: User;
+  logoUrl: string;
+  onSavePassword: (newPassword: string) => Promise<void>;
+  onLogout: () => void;
+}> = ({ user, logoUrl, onSavePassword, onLogout }) => {
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const roleLabel = user.role === Role.LECTURER ? 'عضو هيئة التدريس' : 'طالب';
+  const idLabel = user.role === Role.LECTURER ? 'الرقم الوظيفي' : 'الرقم الأكاديمي';
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedNew = newPassword.trim();
+    const trimmedConfirm = confirmPassword.trim();
+    const cleanId = String(user.id || '').trim().toLowerCase();
+
+    if (trimmedNew.length < 4) {
+      setError('كلمة المرور قصيرة جداً، يرجى إدخال 4 أحرف أو أرقام على الأقل.');
+      return;
+    }
+    if (trimmedNew.toLowerCase() === cleanId || trimmedNew === '123456') {
+      setError(`لا يمكن استخدام ${idLabel} أو كلمة المرور الافتراضية ككلمة مرور جديدة. يرجى اختيار كلمة مرور جديدة خاصة بك.`);
+      return;
+    }
+    if (trimmedNew !== trimmedConfirm) {
+      setError('كلمتا المرور غير متطابقتين، يرجى التأكد من التطابق.');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    try {
+      await onSavePassword(trimmedNew);
+    } catch (err) {
+      setError('حدث خطأ أثناء حفظ كلمة المرور الجديدة، يرجى المحاولة مرة أخرى.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-4 sm:p-6 font-tajawal" dir="rtl">
+      <div className="w-full max-w-md bg-white rounded-3xl shadow-sm border border-slate-200/90 overflow-hidden">
+        {/* Top Banner */}
+        <div className="bg-gradient-to-br from-[#042F24] via-[#064E3B] to-[#065F46] p-6 text-white">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/15 p-2 flex items-center justify-center shrink-0">
+                <img src={logoUrl} alt="شعار الجامعة" referrerPolicy="no-referrer" className="w-full h-full object-contain" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-emerald-200 block">{roleLabel}</span>
+                <h1 className="text-base sm:text-lg font-extrabold text-white truncate">{user.name}</h1>
+                <span className="text-[11px] font-mono text-emerald-100/80 block" dir="ltr">{user.id}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors shrink-0 cursor-pointer"
+            >
+              خروج
+            </button>
+          </div>
+        </div>
+
+        {/* Form Body */}
+        <form onSubmit={handleSubmit} className="p-6 sm:p-7 space-y-5">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-1">
+            <div className="flex items-center gap-2 text-amber-900 font-extrabold text-xs sm:text-sm">
+              <svg className="w-4 h-4 text-amber-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+              </svg>
+              <span>تغيير كلمة المرور عند الدخول لأول مرة (إلزامي)</span>
+            </div>
+            <p className="text-[11px] sm:text-xs font-bold text-amber-800 leading-relaxed">
+              حفاظاً على أمان حسابك وسرية بياناتك الأكاديمية، يجب عليك تغيير كلمة المرور الافتراضية إلى كلمة مرور جديدة خاصة بك قبل الدخول إلى صفحتك.
+            </p>
+          </div>
+
+          {error && (
+            <div className="bg-red-50 border border-red-200 text-red-700 p-3 rounded-xl text-xs font-bold leading-relaxed">
+              {error}
+            </div>
+          )}
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-extrabold text-slate-700">
+                كلمة المرور الجديدة
+              </label>
+              <div className="relative">
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                  className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-bold text-sm focus:border-[#064E3B] focus:bg-white focus:ring-2 focus:ring-emerald-500/15 transition-all outline-none text-left font-mono"
+                  placeholder="أدخل كلمة المرور الجديدة"
+                  dir="ltr"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword(prev => !prev)}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#064E3B] p-1"
+                  tabIndex={-1}
+                >
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-extrabold text-slate-700">
+                تأكيد كلمة المرور الجديدة
+              </label>
+              <div className="relative">
+                <input
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  value={confirmPassword}
+                  onChange={e => setConfirmPassword(e.target.value)}
+                  className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-bold text-sm focus:border-[#064E3B] focus:bg-white focus:ring-2 focus:ring-emerald-500/15 transition-all outline-none text-left font-mono"
+                  placeholder="أعد كتابة كلمة المرور الجديدة"
+                  dir="ltr"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword(prev => !prev)}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#064E3B] p-1"
+                  tabIndex={-1}
+                >
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-3 px-6 rounded-xl text-white bg-[#064E3B] hover:bg-emerald-800 font-extrabold text-sm transition-all shadow-sm disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {loading ? (
+              <span>جاري حفظ كلمة المرور...</span>
+            ) : (
+              <span>حفظ كلمة المرور والدخول إلى النظام</span>
+            )}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+const isExamAdminUser = (u: Partial<User> | null | undefined): boolean => {
+  if (!u) return false;
+  if (u.role === Role.ADMIN_SOAL || u.role === Role.ADMIN_SOAL_PUTRI) return true;
+  const cleanId = String(u.id || '').trim().toLowerCase();
+  return cleanId.includes('adminsoal') || cleanId.includes('admin_soal');
+};
+
+const isFemaleExamAdminUser = (u: Partial<User> | null | undefined): boolean => {
+  if (!u) return false;
+  if (u.role === Role.ADMIN_SOAL_PUTRI) return true;
+  const cleanId = String(u.id || '').trim().toLowerCase();
+  const cleanName = String(u.name || '').trim().toLowerCase();
+  return (
+    u.gender === 'FEMALE' ||
+    cleanId.includes('putri') ||
+    cleanId.includes('banat') ||
+    cleanName.includes('putri') ||
+    cleanName.includes('banat') ||
+    cleanName.includes('بنات')
+  );
+};
 
 const getSavedSessionUser = (): User | null => {
   try {
@@ -26,6 +225,11 @@ const getSavedSessionUser = (): User | null => {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && parsed.id && parsed.role) {
+      if (isExamAdminUser(parsed)) {
+        const isFem = isFemaleExamAdminUser(parsed);
+        parsed.role = isFem ? Role.ADMIN_SOAL_PUTRI : Role.ADMIN_SOAL;
+        parsed.gender = isFem ? 'FEMALE' : 'MALE';
+      }
       return parsed as User;
     }
   } catch (e) {
@@ -56,7 +260,13 @@ const App: React.FC = () => {
   const [connectionError, setConnectionError] = useState(false);
 
   // Admin Nav State
-  const [activeAdminMenu, setActiveAdminMenu] = useState<string>('students');
+  const [activeAdminMenu, setActiveAdminMenu] = useState<string>(() => {
+    const saved = getSavedSessionUser();
+    if (isExamAdminUser(saved)) {
+      return 'questions';
+    }
+    return 'students';
+  });
 
   // Initialize Data
   const initializeApp = async () => {
@@ -80,11 +290,57 @@ const App: React.FC = () => {
     return () => stopRealtimeSync();
   }, []);
 
+  // Sinkronkan objek user jika data USERS dari server diperbarui
+  useEffect(() => {
+    const unsubscribe = subscribeToData(() => {
+      setUser(prev => {
+        if (!prev) return null;
+        const latest = getLatestUserById(prev.id);
+        if (!latest) return prev;
+        const isExamAdmin = isExamAdminUser(latest);
+        const isFemExam = isFemaleExamAdminUser(latest);
+        const merged: User = isExamAdmin
+          ? {
+              ...latest,
+              role: isFemExam ? Role.ADMIN_SOAL_PUTRI : Role.ADMIN_SOAL,
+              gender: isFemExam ? 'FEMALE' : 'MALE'
+            }
+          : latest;
+        if (
+          merged.password !== prev.password ||
+          merged.name !== prev.name ||
+          merged.role !== prev.role ||
+          merged.gender !== prev.gender
+        ) {
+          try {
+            window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(merged));
+          } catch (e) {
+            // Ignore storage error
+          }
+          return merged;
+        }
+        return prev;
+      });
+    });
+    return () => unsubscribe();
+  }, []);
+
   const handleLogin = (loggedInUser: User) => {
-    setSyncUserRole(loggedInUser.role);
-    setUser(loggedInUser);
+    const isExamAdmin = isExamAdminUser(loggedInUser);
+    const isFemExam = isFemaleExamAdminUser(loggedInUser);
+    const normalizedUser: User = isExamAdmin
+      ? {
+          ...loggedInUser,
+          role: isFemExam ? Role.ADMIN_SOAL_PUTRI : Role.ADMIN_SOAL,
+          gender: isFemExam ? 'FEMALE' : 'MALE'
+        }
+      : loggedInUser;
+
+    setSyncUserRole(normalizedUser.role);
+    setUser(normalizedUser);
+    setActiveAdminMenu(isExamAdmin ? 'questions' : 'students');
     try {
-      window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(loggedInUser));
+      window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(normalizedUser));
     } catch (e) {
       // Ignore storage error
     }
@@ -103,10 +359,19 @@ const App: React.FC = () => {
   const handlePasswordUpdate = async (newPass: string) => {
     if (user) {
       try {
-        await changePassword(user.id, newPass);
+        const cleanPass = newPass.trim();
+        await changePassword(user.id, cleanPass);
+        const updatedUser: User = { ...user, password: cleanPass };
+        setUser(updatedUser);
+        try {
+          window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(updatedUser));
+        } catch (e) {
+          // Ignore storage error
+        }
         showSuccess('تم تغيير كلمة المرور بنجاح');
       } catch (e) {
         showError('فشل تغيير كلمة المرور');
+        throw e;
       }
     }
   };
@@ -117,6 +382,7 @@ const App: React.FC = () => {
     { id: 'lecturers', label: 'المحاضرون', group: 'master', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 13.255A23.931 23.931 0 0112 15c-3.183 0-6.22-.62-9-1.745M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-2 2v2m4 6h.01M5 20h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg> },
     { id: 'subjects', label: 'المقررات', group: 'master', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg> },
     { id: 'classes', label: 'الفصول', group: 'academic', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg> },
+    { id: 'questions', label: 'الأسئلة', group: 'academic', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg> },
     { id: 'remidi', label: 'التكميلي', group: 'academic', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg> },
     { id: 'report', label: 'التقارير', group: 'academic', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg> },
     { id: 'khs', label: 'السجل التراكمي', group: 'academic', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2" /></svg> },
@@ -171,7 +437,29 @@ const App: React.FC = () => {
     return <Login onLogin={handleLogin} logoUrl={logoUrl} />;
   }
 
-  const isAdmin = user.role === Role.ADMIN || user.role === Role.ADMIN_PUTRI;
+  // Wajib ubah password saat pertama kali login bagi Dosen & Mahasiswa (jika password masih default = ID/NIM/NIY atau 123456)
+  if (isDefaultFirstLoginPassword(user)) {
+    return (
+      <FirstLoginPasswordGate
+        user={user}
+        logoUrl={logoUrl}
+        onSavePassword={handlePasswordUpdate}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  const isExamOnlyAdmin = isExamAdminUser(user);
+  const isAdmin =
+    user.role === Role.ADMIN ||
+    user.role === Role.ADMIN_PUTRI ||
+    isExamOnlyAdmin;
+  const visibleAdminNavItems = isExamOnlyAdmin
+    ? adminNavItems.filter(item => item.id === 'questions')
+    : isAdmin
+      ? adminNavItems
+      : [];
+  const effectiveAdminMenu = isExamOnlyAdmin ? 'questions' : activeAdminMenu;
 
   return (
     <Layout 
@@ -179,9 +467,15 @@ const App: React.FC = () => {
       onLogout={handleLogout} 
       onChangePassword={() => setPasswordModalOpen(true)}
       logoUrl={logoUrl}
-      navItems={isAdmin ? adminNavItems : []}
-      activeNavId={activeAdminMenu}
-      onNavClick={setActiveAdminMenu}
+      navItems={visibleAdminNavItems}
+      activeNavId={effectiveAdminMenu}
+      onNavClick={(id) => {
+        if (isExamOnlyAdmin) {
+          setActiveAdminMenu('questions');
+        } else {
+          setActiveAdminMenu(id);
+        }
+      }}
     >
       {user.role === Role.LECTURER && (
         <LecturerDashboard user={user} />
@@ -196,8 +490,14 @@ const App: React.FC = () => {
           user={user} 
           logoUrl={logoUrl} 
           onUpdateLogo={setLogoUrl} 
-          activeMenu={activeAdminMenu} 
-          onMenuChange={setActiveAdminMenu}
+          activeMenu={effectiveAdminMenu} 
+          onMenuChange={(id) => {
+            if (isExamOnlyAdmin) {
+              setActiveAdminMenu('questions');
+            } else {
+              setActiveAdminMenu(id);
+            }
+          }}
         />
       )}
 

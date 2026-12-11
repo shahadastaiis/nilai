@@ -5,7 +5,9 @@ export enum Role {
   STUDENT = 'STUDENT',
   LECTURER = 'LECTURER',
   ADMIN = 'ADMIN',
-  ADMIN_PUTRI = 'ADMIN_PUTRI'
+  ADMIN_PUTRI = 'ADMIN_PUTRI',
+  ADMIN_SOAL = 'ADMIN_SOAL',
+  ADMIN_SOAL_PUTRI = 'ADMIN_SOAL_PUTRI'
 }
 
 export enum GradeStatus {
@@ -255,4 +257,63 @@ export interface RemidiSettings {
   academicYearId: string;
   isInputOpen: boolean; // Akses buka-tutup bagi dosen untuk menginput nilai remidi
   isPublished: boolean; // Publikasi nilai remidi ke mahasiswa
+}
+
+// --- EXAM QUESTION & AUTO-FIT 1-PAGE A4 PDF MODULE TYPES ---
+export type ExamPeriodType = 'UAS_SEM1' | 'UAS_SEM2' | 'REMIDI_SEM1' | 'REMIDI_SEM2';
+
+export type ExamPaperStatus = 'DRAFT' | 'SUBMITTED' | 'REVISION' | 'RESUBMITTED' | 'APPROVED';
+
+export interface ExamPoetryVerse {
+  id: string;
+  firstHemistich: string;  // الشطر الأول (الصدر)
+  secondHemistich: string; // الشطر الثاني (العجز)
+}
+
+export interface ExamQuestionItem {
+  id: string;
+  questionText: string;             // نص السؤال الرئيسي
+  poetryVerses?: ExamPoetryVerse[]; // الأبيات الشعرية (اختياري)
+  subPoints?: string[];             // النقاط الفرعية أ، ب، ج... (اختياري)
+  subPointStyle?: 'ABJAD' | 'NUMERIC';
+}
+
+export interface ExamPaperRecord {
+  id: string; // EXAMPAPER_{academicYearId}_{classSubjectId}_{period}
+  academicYearId: string;
+  classId: string;
+  className: string;
+  classGender: 'MALE' | 'FEMALE';
+  classSubjectId: string;
+  subjectName: string;
+  subjectCode: string;
+  lecturerId: string;
+  lecturerName: string;
+  period: ExamPeriodType;
+  semester: 1 | 2;
+  isRemidi: boolean;
+  status: ExamPaperStatus;
+  instructionText: string; // {{PETUNJUK}}
+  durationText?: string;   // {{WAKTU}}
+  questions: ExamQuestionItem[];
+  revisionNotes?: string;         // ملاحظات المراجعة الحالية من الرئيس / اللجنة
+  previousRevisionNotes?: string; // ملاحظات المراجعة السابقة (للمقارنة بعد تعديل المحاضر)
+  updatedAt: string;
+  submittedAt?: string;
+  resubmittedAt?: string;         // تاريخ إعادة الإرسال بعد التعديل
+  approvedAt?: string;
+  isPrintedInEnvelope?: boolean;  // تمت الطباعة والحفظ في المظروف السري
+  printedInEnvelopeAt?: string;
+}
+
+export interface ExamSettings {
+  academicYearId: string;
+  isUasSem1Open: boolean;
+  isUasSem2Open: boolean;
+  isRemidiSem1Open: boolean;
+  isRemidiSem2Open: boolean;
+  googleDocTemplateId?: string;
+  defaultDurationText?: string;
+  defaultInstructionText?: string;
+  updatedAt?: string;
 }

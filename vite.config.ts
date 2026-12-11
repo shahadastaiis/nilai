@@ -8,6 +8,16 @@ export default defineConfig({
   // PENTING: base './' membuat path aset menjadi relatif (misal: "./assets/..." bukan "/assets/...")
   // Ini memperbaiki masalah layar putih (blank screen) saat deploy di subfolder cPanel
   base: './',
+  server: {
+    port: 3000,
+    host: '0.0.0.0',
+    allowedHosts: true
+  },
+  preview: {
+    port: Number(process.env.PORT) || 8080,
+    host: '0.0.0.0',
+    allowedHosts: true
+  },
   build: {
     outDir: 'dist',
     chunkSizeWarningLimit: 1500,

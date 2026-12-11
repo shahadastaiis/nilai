@@ -15,6 +15,7 @@ import {
   generateLecturerSubjectPdf
 } from '../services/mockData';
 import { showSuccess, showError, confirmAction } from '../utils/swal';
+import { LecturerExamEditor } from './ExamQuestionManager';
 
 interface LecturerDashboardProps {
   user: User;
@@ -202,6 +203,7 @@ const buildInitialDraftInputs = (data: { student: User, grade: GradeRecord }[]):
 };
 
 const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
+  const [portalMode, setPortalMode] = useState<'grades' | 'questions'>('grades');
   const [years, setYears] = useState<AcademicYear[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [currentYearConfig, setCurrentYearConfig] = useState<AcademicYear | undefined>(undefined);
@@ -774,44 +776,121 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
   return (
     <div className="space-y-3 sm:space-y-4">
-      {/* Header: Compact Mobile Single-Row Layout */}
-      <div className={`bg-white p-3 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs flex items-center justify-between gap-2.5 ${selectedSubject ? 'hidden md:flex' : ''}`}>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-sm sm:text-lg font-extrabold text-slate-900 truncate">بوابة المحاضر</h2>
-          <p className="text-slate-400 text-[10px] sm:text-xs font-bold mt-0.5 truncate">رصد الدرجات الفصلية والتكميلية</p>
-        </div>
-        
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="bg-slate-50 h-9 px-2.5 rounded-xl border border-slate-200/80 flex items-center gap-1.5">
-            <span className="text-[10px] font-bold text-slate-400 hidden sm:inline">العام:</span>
-            <select 
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              className="bg-transparent text-[#064E3B] font-extrabold text-xs outline-none cursor-pointer tabular-nums"
-              aria-label="العام الدراسي"
-            >
-              {years.map(y => (
-                <option key={y.id} value={y.id}>{y.name}</option>
-              ))}
-            </select>
+      {/* Header: Compact Mobile & Desktop Layout with Portal Mode Switcher */}
+      <div className={`bg-white p-3 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${selectedSubject && portalMode === 'grades' ? 'hidden md:flex' : ''}`}>
+        {/* Top Row on Mobile: Title on Right + Year Dropdown & Refresh Icon on Left */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-lg font-extrabold text-slate-900 truncate">بوابة المحاضر</h2>
+            <p className="text-slate-400 text-[10px] sm:text-xs font-bold mt-0.5 truncate">
+              {portalMode === 'questions' ? 'إعداد الأسئلة (ورقة A4)' : 'رصد الدرجات الفصلية والتكميلية'}
+            </p>
           </div>
 
-          <button 
-            onClick={handleReload}
-            disabled={reloading}
-            className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 hover:text-[#064E3B] hover:bg-emerald-50 hover:border-emerald-200 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center shrink-0 cursor-pointer"
-            title="تحديث البيانات"
-            aria-label="تحديث البيانات"
-          >
-            <svg className={`w-4 h-4 ${reloading ? 'animate-spin text-[#064E3B]' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          </button>
+          {/* Mobile Year Selector & Reload Button */}
+          <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+            <div className="bg-slate-50 h-8 px-2 rounded-lg border border-slate-200/80 flex items-center">
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(e.target.value)}
+                className="bg-transparent text-[#064E3B] font-extrabold text-[11px] outline-none cursor-pointer tabular-nums"
+                aria-label="العام الدراسي"
+              >
+                {years.map(y => (
+                  <option key={y.id} value={y.id}>{y.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={handleReload}
+              disabled={reloading}
+              className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200/80 text-slate-600 hover:text-[#064E3B] active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center shrink-0 cursor-pointer"
+              title="تحديث البيانات"
+              aria-label="تحديث البيانات"
+            >
+              <svg className={`w-3.5 h-3.5 ${reloading ? 'animate-spin text-[#064E3B]' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Main Lecturer Menu Switcher: رصد الدرجات | إعداد الأسئلة */}
+        <div className="flex items-center justify-between sm:justify-end gap-2">
+          <div className="grid grid-cols-2 sm:flex items-center w-full sm:w-auto bg-slate-100 p-1 rounded-xl gap-1">
+            <button
+              type="button"
+              onClick={() => setPortalMode('grades')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
+                portalMode === 'grades'
+                  ? 'bg-[#064E3B] text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+              <span>رصد الدرجات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPortalMode('questions')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
+                portalMode === 'questions'
+                  ? 'bg-[#064E3B] text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+              <span>إعداد الأسئلة</span>
+            </button>
+          </div>
+
+          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+            <div className="bg-slate-50 h-9 px-2.5 rounded-xl border border-slate-200/80 flex items-center gap-1.5">
+              <span className="text-[10px] font-bold text-slate-400">العام:</span>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(e.target.value)}
+                className="bg-transparent text-[#064E3B] font-extrabold text-xs outline-none cursor-pointer tabular-nums"
+                aria-label="العام الدراسي"
+              >
+                {years.map(y => (
+                  <option key={y.id} value={y.id}>{y.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={handleReload}
+              disabled={reloading}
+              className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 hover:text-[#064E3B] hover:bg-emerald-50 hover:border-emerald-200 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center shrink-0 cursor-pointer"
+              title="تحديث البيانات"
+              aria-label="تحديث البيانات"
+            >
+              <svg className={`w-4 h-4 ${reloading ? 'animate-spin text-[#064E3B]' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
 
+      {/* --- EXAM QUESTION BUILDER MODE (إعداد الأسئلة) --- */}
+      {portalMode === 'questions' && (
+        <LecturerExamEditor
+          user={user}
+          selectedYearId={selectedYear}
+          yearName={currentYearConfig?.name || selectedYear}
+          subjects={subjects}
+        />
+      )}
+
       {/* --- SUBJECT SELECTION GRID --- */}
-      {!selectedSubject && (
+      {portalMode === 'grades' && !selectedSubject && (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
             <div className="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
@@ -878,7 +957,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
       )}
 
       {/* --- GRADING INTERFACE --- */}
-      {selectedSubject && (
+      {portalMode === 'grades' && selectedSubject && (
         <div className="bg-white rounded-2xl shadow-2xs border border-slate-200/80 overflow-hidden flex flex-col relative">
           
           {/* TOP BAR (Icon-First Clean Header with Download Popover / Bottom Sheet) */}

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { User, AcademicYear, StudentEnrollment, Role, GradeStatus, MasterSubject, SubjectView, UserStatus, Class, ClassSubject, ClassRecapRow, ClassRemidiRecapRow, StudentGradeView, GradeEditRequest, RemidiRecord, RemidiSettings, StudentAcademicHistory } from '../types';
 import { getAcademicYears, getAdminData, assignStudentToClass, bulkAssignStudentsToClass, createSubjectAssignment, bulkCreateSubjectAssignments, getSubjectsByYear, getEnrollmentsByYear, getClassEnrollments, toggleSemesterStatus, getSemesterUninputtedSubjectsByClass, SemesterCompletenessReport, subscribeToData, createClass, getClassesByYear, getClassRecap, getClassRemidiRecap, getMasterSubjects, bulkCreateUsers, bulkCreateMasterSubjects, removeSubjectAssignment, removeStudentFromClass, publishClassGrades, updateSubjectStatus, reloadSpecificData, normalizeGender, getStudentGrades, getAllStudentGrades, getKhsEnrolledStudents, getStudentAcademicHistory, getAcademicPredicate, compareAcademicYearsAsc, generatePdf, publishAllGradesInYear, unpublishAllGradesInYear, getGradeEditRequests, respondGradeEditRequest, updateUser, updateMasterSubject, deleteGradeEditRequest, getRemidiSettings, toggleRemidiInputStatus, toggleRemidiPublishStatus, syncAndGetRemidiCandidates, toggleRemidiEligibility, bulkSetRemidiEligibility, saveRemidiScore } from '../services/mockData';
 import { showSuccess, showError, confirmDelete, confirmAction } from '../utils/swal';
+import { AdminExamManager } from './ExamQuestionManager';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
@@ -13,7 +14,44 @@ interface AdminDashboardProps {
   onMenuChange: (menu: string) => void;
 }
 
-const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMenuChange }) => {
+const ExamAdminSection: React.FC<{
+  user: User;
+  yearId: string;
+  yearName: string;
+  refreshKey: number;
+  logoUrl?: string;
+}> = ({ user, yearId, yearName, refreshKey, logoUrl }) => {
+  const [classes, setClasses] = useState<Class[]>([]);
+  const [subjects, setSubjects] = useState<SubjectView[]>([]);
+  const [lecturers, setLecturers] = useState<User[]>([]);
+
+  useEffect(() => {
+    if (!yearId) return;
+    Promise.all([
+      getClassesByYear(yearId),
+      getSubjectsByYear(yearId),
+      getAdminData()
+    ]).then(([clsList, subList, adminData]) => {
+      setClasses(clsList);
+      setSubjects(subList);
+      setLecturers(adminData.lecturers);
+    });
+  }, [yearId, refreshKey]);
+
+  return (
+    <AdminExamManager
+      user={user}
+      selectedYearId={yearId}
+      yearName={yearName}
+      classes={classes}
+      subjects={subjects}
+      lecturers={lecturers}
+      logoUrl={logoUrl}
+    />
+  );
+};
+
+const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMenu, onMenuChange }) => {
   const [years, setYears] = useState<AcademicYear[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [reloading, setReloading] = useState(false);
@@ -36,16 +74,25 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
     });
   }, [refreshKey]);
 
+  const cleanUserId = String(user.id || '').trim().toLowerCase();
+  const isExamOnlyAdmin =
+    user.role === Role.ADMIN_SOAL ||
+    user.role === Role.ADMIN_SOAL_PUTRI ||
+    cleanUserId.includes('adminsoal') ||
+    cleanUserId.includes('admin_soal');
+  const effectiveMenu = isExamOnlyAdmin ? 'questions' : activeMenu;
+
   const handleReload = async () => {
       setReloading(true);
       try {
           let targets: string[] = [];
-          switch(activeMenu) {
+          switch(effectiveMenu) {
               case 'students':
               case 'lecturers': targets = ['users']; break;
               case 'subjects': targets = ['master_subjects']; break;
               case 'classes': targets = ['classes', 'class_subjects', 'student_enrollments', 'users']; break;
               case 'settings': targets = ['academic_years', 'classes', 'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests', 'users', 'master_subjects']; break;
+              case 'questions':
               case 'remidi': targets = ['remidi_settings', 'remidi_records', 'grade_edit_requests', 'classes', 'student_enrollments', 'class_subjects', 'grades', 'users', 'academic_years', 'master_subjects']; break;
               case 'report':
               case 'khs': targets = ['classes', 'student_enrollments', 'class_subjects', 'grades', 'users', 'academic_years', 'master_subjects', 'remidi_settings', 'remidi_records']; break;
@@ -65,20 +112,23 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
       <div className="bg-white p-3 sm:p-5 rounded-2xl border border-slate-200/80 shadow-2xs flex items-center justify-between gap-2.5 mb-3.5 sm:mb-5">
             <div className="min-w-0 flex-1">
                 <h2 className="text-sm sm:text-xl md:text-2xl font-extrabold text-slate-900 tracking-tight leading-tight truncate">
-                    {activeMenu === 'students' && 'سجل الطلاب'}
-                    {activeMenu === 'lecturers' && 'أعضاء هيئة التدريس'}
-                    {activeMenu === 'subjects' && 'المقررات الدراسية'}
-                    {activeMenu === 'classes' && 'الفصول والشعب'}
-                    {activeMenu === 'remidi' && 'إدارة الاختبار التكميلي'}
-                    {activeMenu === 'settings' && 'إعدادات النظام والرصد'}
-                    {activeMenu === 'report' && 'تقارير وكشوف الدرجات'}
-                    {activeMenu === 'khs' && 'السجل الأكاديمي التراكمي'}
+                    {effectiveMenu === 'students' && 'سجل الطلاب'}
+                    {effectiveMenu === 'lecturers' && 'أعضاء هيئة التدريس'}
+                    {effectiveMenu === 'subjects' && 'المقررات الدراسية'}
+                    {effectiveMenu === 'classes' && 'الفصول والشعب'}
+                    {effectiveMenu === 'questions' && 'إدارة ومراجعة أسئلة الاختبارات'}
+                    {effectiveMenu === 'remidi' && 'إدارة الاختبار التكميلي'}
+                    {effectiveMenu === 'settings' && 'إعدادات النظام والرصد'}
+                    {effectiveMenu === 'report' && 'تقارير وكشوف الدرجات'}
+                    {effectiveMenu === 'khs' && 'السجل الأكاديمي التراكمي'}
                 </h2>
-                <p className="text-slate-400 font-bold text-[10px] sm:text-xs mt-0.5 truncate">لوحة التحكم الأكاديمية</p>
+                <p className="text-slate-400 font-bold text-[10px] sm:text-xs mt-0.5 truncate">
+                    {isExamOnlyAdmin ? 'لوحة إدارة ومراجعة أسئلة الاختبارات' : 'لوحة التحكم الأكاديمية'}
+                </p>
             </div>
             
             <div className="flex items-center gap-1.5 shrink-0">
-                {activeMenu !== 'khs' && (
+                {effectiveMenu !== 'khs' && (
                     <div className="bg-slate-50 h-9 px-2.5 rounded-xl border border-slate-200/80 flex items-center gap-1.5">
                         <span className="text-[10px] font-bold text-slate-400 whitespace-nowrap hidden sm:inline">العام:</span>
                         <select 
@@ -108,16 +158,18 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
   );
 
   const renderSubMenu = () => {
+      if (isExamOnlyAdmin) return null;
       let items: {id: string, label: string}[] = [];
-      if (['students', 'lecturers', 'subjects'].includes(activeMenu)) {
+      if (['students', 'lecturers', 'subjects'].includes(effectiveMenu)) {
           items = [
               {id: 'students', label: 'الطلاب'},
               {id: 'lecturers', label: 'المحاضرون'},
               {id: 'subjects', label: 'المقررات'},
           ];
-      } else if (['classes', 'remidi', 'report', 'khs'].includes(activeMenu)) {
+      } else if (['classes', 'questions', 'remidi', 'report', 'khs'].includes(effectiveMenu)) {
           items = [
               {id: 'classes', label: 'الفصول'},
+              {id: 'questions', label: 'الأسئلة'},
               {id: 'remidi', label: 'التكميلي'},
               {id: 'report', label: 'التقارير'},
               {id: 'khs', label: 'السجل التراكمي'},
@@ -133,7 +185,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
                     key={item.id}
                     onClick={() => onMenuChange(item.id)}
                     className={`whitespace-nowrap px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
-                        activeMenu === item.id 
+                        effectiveMenu === item.id 
                         ? 'bg-[#064E3B] text-white shadow-sm' 
                         : 'bg-white text-slate-500 border border-slate-200/80'
                     }`}
@@ -146,6 +198,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
   };
 
   const isFemaleAdmin = user.role === Role.ADMIN_PUTRI;
+  const activeYearName = years.find(y => y.id === selectedYear)?.name || selectedYear;
 
   return (
     <div className="animate-fade-in pb-16">
@@ -153,14 +206,23 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, activeMenu, onMen
         {renderSubMenu()}
 
         <div className="min-h-[400px]">
-            {activeMenu === 'students' && <MasterUserManager role={Role.STUDENT} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
-            {activeMenu === 'lecturers' && <MasterUserManager role={Role.LECTURER} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
-            {activeMenu === 'subjects' && <MasterSubjectManager refreshKey={refreshKey} />}
-            {activeMenu === 'classes' && <ClassTransactionManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
-            {activeMenu === 'remidi' && <RemidiAdminManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
-            {activeMenu === 'settings' && <GradeSettingsManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
-            {activeMenu === 'report' && <RecapManager yearId={selectedYear} years={years} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
-            {activeMenu === 'khs' && (
+            {!isExamOnlyAdmin && effectiveMenu === 'students' && <MasterUserManager role={Role.STUDENT} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
+            {!isExamOnlyAdmin && effectiveMenu === 'lecturers' && <MasterUserManager role={Role.LECTURER} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
+            {!isExamOnlyAdmin && effectiveMenu === 'subjects' && <MasterSubjectManager refreshKey={refreshKey} />}
+            {!isExamOnlyAdmin && effectiveMenu === 'classes' && <ClassTransactionManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
+            {(isExamOnlyAdmin || effectiveMenu === 'questions') && (
+              <ExamAdminSection
+                user={user}
+                yearId={selectedYear}
+                yearName={activeYearName}
+                refreshKey={refreshKey}
+                logoUrl={logoUrl}
+              />
+            )}
+            {!isExamOnlyAdmin && effectiveMenu === 'remidi' && <RemidiAdminManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
+            {!isExamOnlyAdmin && effectiveMenu === 'settings' && <GradeSettingsManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
+            {!isExamOnlyAdmin && effectiveMenu === 'report' && <RecapManager yearId={selectedYear} years={years} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
+            {!isExamOnlyAdmin && effectiveMenu === 'khs' && (
               <KhsManager
                 yearId={selectedYear}
                 years={years}
@@ -1809,7 +1871,6 @@ const RecapManager = ({ yearId, years, isFemaleAdmin, refreshKey }: { yearId: st
                 {
                     state: 'normal',
                     rightToLeft: true,
-                    tabSelected: true,
                     activeCell: 'A1'
                 }
             ];

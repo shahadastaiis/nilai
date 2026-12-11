@@ -16,6 +16,8 @@ const Navbar: React.FC<NavbarProps> = ({ user, onLogout, onChangePassword, logoU
       case Role.STUDENT: return 'طالب';
       case Role.ADMIN: return 'مدير النظام';
       case Role.ADMIN_PUTRI: return 'مديرة قسم البنات';
+      case Role.ADMIN_SOAL: return 'إدارة الأسئلة والاختبارات (قسم البنين)';
+      case Role.ADMIN_SOAL_PUTRI: return 'إدارة الأسئلة والاختبارات (قسم البنات)';
       default: return '';
     }
   };
