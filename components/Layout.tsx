@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { User, Role, NavItem, NavGroup } from '../types';
+import { User, NavItem, NavGroup } from '../types';
+import { getRoleArabicLabel, isAnyAdmin, isExamOnlyAdmin as checkExamOnlyAdmin } from '../services/roleHelpers';
 
 interface LayoutProps {
   user: User;
@@ -20,32 +21,8 @@ const Layout: React.FC<LayoutProps> = ({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const cleanUserId = String(user.id || '').trim().toLowerCase();
-  const isExamOnlyAdmin =
-    user.role === Role.ADMIN_SOAL ||
-    user.role === Role.ADMIN_SOAL_PUTRI ||
-    cleanUserId.includes('adminsoal') ||
-    cleanUserId.includes('admin_soal');
-  const isFemaleExamAdmin =
-    user.role === Role.ADMIN_SOAL_PUTRI ||
-    (isExamOnlyAdmin &&
-      (user.gender === 'FEMALE' ||
-        cleanUserId.includes('putri') ||
-        cleanUserId.includes('banat')));
-
-  const getRoleLabel = () => {
-    if (isFemaleExamAdmin) return 'إدارة الأسئلة والاختبارات (قسم البنات)';
-    if (isExamOnlyAdmin) return 'إدارة الأسئلة والاختبارات (قسم البنين)';
-    switch(user.role) {
-      case Role.LECTURER: return 'عضو هيئة التدريس';
-      case Role.STUDENT: return 'طالب';
-      case Role.ADMIN: return 'الإدارة العامة';
-      case Role.ADMIN_PUTRI: return 'إدارة قسم البنات';
-      case Role.ADMIN_SOAL: return 'إدارة الأسئلة والاختبارات (قسم البنين)';
-      case Role.ADMIN_SOAL_PUTRI: return 'إدارة الأسئلة والاختبارات (قسم البنات)';
-      default: return '';
-    }
-  };
+  const isExamOnlyAdmin = checkExamOnlyAdmin(user);
+  const getRoleLabel = () => getRoleArabicLabel(user.role);
 
   // Mobile Bottom Nav Categories
   const mobileTabs: { id: NavGroup, label: string, icon: React.ReactNode }[] = [
@@ -65,7 +42,7 @@ const Layout: React.FC<LayoutProps> = ({
   };
 
   const activeGroup = getActiveGroup();
-  const isAdmin = user.role === Role.ADMIN || user.role === Role.ADMIN_PUTRI || isExamOnlyAdmin;
+  const isAdmin = isAnyAdmin(user);
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col lg:flex-row font-tajawal text-slate-800" dir="rtl">

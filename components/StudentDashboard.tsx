@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, AcademicYear, GradeStatus, RemidiRecord } from '../types';
-import { getAcademicYears, getStudentGrades, reloadSpecificData, getStudentRemidiData, generatePdf, subscribeToData } from '../services/mockData';
+import { getAcademicYears, getStudentGrades, reloadSpecificData, getStudentRemidiData, generatePdf, subscribeToData } from '../services/dataService';
 import { showSuccess, showError } from '../utils/swal';
 
 interface StudentDashboardProps {

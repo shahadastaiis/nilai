@@ -77,12 +77,149 @@ function invalidateSheetCache(sheetName) {
 }
 
 // ==========================================
-// 1. CORE HANDLERS (doGet & doPost)
+// 1. SECURITY LAYER 2 (API_SECRET & _actor) + CORE HANDLERS
 // ==========================================
+
+function constantTimeEqual(a, b) {
+  const s1 = String(a || '');
+  const s2 = String(b || '');
+  if (s1.length === 0 || s1.length !== s2.length) return false;
+  let diff = 0;
+  for (let i = 0; i < s1.length; i++) {
+    diff |= s1.charCodeAt(i) ^ s2.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function verifyApiSecret(providedSecret) {
+  const expected = PropertiesService.getScriptProperties().getProperty('API_SECRET');
+  if (!expected || String(expected).trim().length < 16) {
+    return {
+      ok: false,
+      message: 'API_SECRET belum dikonfigurasi pada Script Properties Google Apps Script.'
+    };
+  }
+  if (!constantTimeEqual(String(providedSecret || '').trim(), String(expected).trim())) {
+    return {
+      ok: false,
+      message: 'Unauthorized: API_SECRET tidak valid.'
+    };
+  }
+  return { ok: true };
+}
+
+function verifyActorPermission(action, payload, actor) {
+  if (!actor || !actor.id || !actor.role) {
+    return { ok: false, message: 'Identitas aktor terverifikasi tidak ditemukan.' };
+  }
+  const role = String(actor.role).trim().toUpperCase();
+  const actorIdLower = String(actor.id).trim().toLowerCase();
+  const isSuperAdmin = role === 'ADMIN';
+  const isAdminPutri = role === 'ADMIN_PUTRI';
+  const isAnyGradeAdmin = isSuperAdmin || isAdminPutri;
+  const isAnyExamAdmin = isSuperAdmin || role === 'ADMIN_SOAL' || role === 'ADMIN_SOAL_PUTRI';
+
+  if (action === 'CHANGE_PASSWORD') {
+    const targetId = String((payload && payload.id) || '').trim().toLowerCase();
+    if (!targetId) return { ok: false, message: 'ID pengguna kosong.' };
+    if (targetId === actorIdLower || isAnyGradeAdmin) return { ok: true };
+    return { ok: false, message: 'Akses ditolak: tidak boleh mengubah kata sandi pengguna lain.' };
+  }
+
+  if (role === 'STUDENT') {
+    return { ok: false, message: 'Akses ditolak: Mahasiswa tidak memiliki hak tulis.' };
+  }
+
+  const adminOnlyActions = [
+    'UPDATE_STATUS', 'BULK_UPDATE_STATUS', 'UPDATE_YEAR_STATUS',
+    'UPDATE_MASTER_SUBJECT', 'UPDATE_USER', 'BULK_CREATE_USERS',
+    'CREATE_GENERIC', 'DELETE_GENERIC', 'RESPOND_EDIT_REQUEST',
+    'SAVE_REMIDI_SETTINGS', 'SYNC_RECAP_SHEET', 'SAVE_ADMIN_WHATSAPP'
+  ];
+  if (adminOnlyActions.indexOf(action) !== -1) {
+    if (!isAnyGradeAdmin) {
+      return { ok: false, message: 'Akses ditolak: hanya Admin yang diizinkan menjalankan ' + action };
+    }
+    return { ok: true };
+  }
+
+  if (action === 'SAVE_GRADES') {
+    if (isAnyGradeAdmin) return { ok: true };
+    if (role !== 'LECTURER' || !Array.isArray(payload)) {
+      return { ok: false, message: 'Akses ditolak untuk SAVE_GRADES.' };
+    }
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const csList = getSheetData(ss, 'class_subjects');
+    const ownedMap = {};
+    csList.forEach(function(cs) {
+      if (String(cs.lecturerId || '').trim().toLowerCase() === actorIdLower) {
+        ownedMap[String(cs.id || '').trim()] = true;
+      }
+    });
+    for (let i = 0; i < payload.length; i++) {
+      const csId = String((payload[i] && payload[i].classSubjectId) || '').trim();
+      if (!ownedMap[csId]) {
+        return { ok: false, message: 'Akses ditolak: bukan dosen pengampu mata kuliah ' + csId };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (action === 'SUBMIT_EDIT_REQUEST') {
+    if (isAnyGradeAdmin) return { ok: true };
+    if (role !== 'LECTURER') return { ok: false, message: 'Akses ditolak.' };
+    if (String((payload && payload.lecturerId) || '').trim().toLowerCase() !== actorIdLower) {
+      return { ok: false, message: 'Akses ditolak: lecturerId tidak sesuai aktor.' };
+    }
+    return { ok: true };
+  }
+
+  if (action === 'SAVE_REMIDI_RECORDS') {
+    if (!Array.isArray(payload)) return { ok: false, message: 'Payload tidak valid.' };
+    if (isSuperAdmin) return { ok: true };
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const csList = getSheetData(ss, 'class_subjects');
+    const ownedMap = {};
+    csList.forEach(function(cs) {
+      if (String(cs.lecturerId || '').trim().toLowerCase() === actorIdLower) {
+        ownedMap[String(cs.id || '').trim()] = true;
+      }
+    });
+    for (let i = 0; i < payload.length; i++) {
+      const rec = payload[i] || {};
+      const rid = String(rec.id || '').trim();
+      if (rid.indexOf('EXAMSETTINGS_') === 0) {
+        if (!isAnyExamAdmin && !isAdminPutri) {
+          return { ok: false, message: 'Akses ditolak untuk mengubah pengaturan soal.' };
+        }
+      } else if (role === 'LECTURER') {
+        const csId = String(rec.classSubjectId || '').trim();
+        if (!ownedMap[csId]) {
+          return { ok: false, message: 'Akses ditolak: bukan pengampu ' + csId };
+        }
+      } else if (!isAnyExamAdmin && !isAdminPutri) {
+        return { ok: false, message: 'Akses ditolak untuk SAVE_REMIDI_RECORDS.' };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (action === 'SYNC_EXAM_SHEETS') {
+    if (isAnyExamAdmin || isAdminPutri || role === 'LECTURER') return { ok: true };
+    return { ok: false, message: 'Akses ditolak.' };
+  }
+
+  return { ok: false, message: 'Aksi tidak diizinkan: ' + action };
+}
 
 function doGet(e) {
   try {
     const params = e.parameter || {};
+    const authCheck = verifyApiSecret(params.apiSecret);
+    if (!authCheck.ok) {
+      return jsonResponse({ success: false, code: 'UNAUTHORIZED', message: authCheck.message });
+    }
+
     const action = params.action;
     const forceFresh = params.force === '1' || params.nocache === '1';
     
@@ -119,8 +256,19 @@ function doPost(e) {
   if (lock.tryLock(30000)) {
     try {
       const body = JSON.parse(e.postData.contents);
+      const authCheck = verifyApiSecret(body.apiSecret);
+      if (!authCheck.ok) {
+        return jsonResponse({ success: false, code: 'UNAUTHORIZED', message: authCheck.message });
+      }
+
       const action = body.action;
       const payload = body.payload;
+      const actor = body._actor || null;
+
+      const permCheck = verifyActorPermission(action, payload, actor);
+      if (!permCheck.ok) {
+        return jsonResponse({ success: false, code: 'FORBIDDEN', message: permCheck.message });
+      }
       
       if (action === 'SAVE_GRADES') {
         return handleSaveGrades(payload);
@@ -421,6 +569,10 @@ function handleCreateGeneric(payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(payload.sheet);
   if (!sheet) return jsonResponse({ success: false, message: "Sheet not found: " + payload.sheet });
+
+  if (String(payload.sheet).trim().toLowerCase() === 'users') {
+    ensureUsersMustChangePasswordColumn(sheet);
+  }
   
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
   const rows = [];
@@ -533,17 +685,38 @@ function handleUpdateMasterSubject(payload) {
   return jsonResponse({ success: false, message: "Subject ID not found" });
 }
 
+function ensureUsersMustChangePasswordColumn(sheet) {
+  if (!sheet) return -1;
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) {
+    return String(h || '').trim().toLowerCase();
+  });
+  let idx = headers.indexOf('must_change_password');
+  if (idx === -1) {
+    idx = headers.length;
+    sheet.getRange(1, idx + 1).setValue('must_change_password');
+  }
+  return idx; // 0-based index
+}
+
 function handleChangePassword(payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName('users');
   if (!sheet) return jsonResponse({ success: false, message: "Sheet not found" });
-  
+
+  const mcpColIdx = ensureUsersMustChangePasswordColumn(sheet);
   const data = sheet.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
     if (String(data[i][0]).trim().toLowerCase() === String(payload.id).trim().toLowerCase()) {
       const passCell = sheet.getRange(i + 1, 2);
       passCell.setNumberFormat('@');
       passCell.setValue(String(payload.password).trim());
+      if (mcpColIdx >= 0) {
+        const mcpVal = payload.mustChangePassword === true ? 'TRUE' : 'FALSE';
+        const mcpCell = sheet.getRange(i + 1, mcpColIdx + 1);
+        mcpCell.setNumberFormat('@');
+        mcpCell.setValue(mcpVal);
+      }
       updateMetadataTimestamp('users');
       return jsonResponse({ success: true });
     }
@@ -584,24 +757,30 @@ function handleBulkCreateUsers(usersArray) {
   let sheet = ss.getSheetByName('users');
   if (!sheet) {
     sheet = ss.insertSheet('users');
-    sheet.appendRow(['id', 'password', 'name', 'role', 'gender', 'status']);
+    sheet.appendRow(['id', 'password', 'name', 'role', 'gender', 'status', 'must_change_password']);
   }
-  
+  ensureUsersMustChangePasswordColumn(sheet);
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(function(h) {
+    return String(h || '').trim().toLowerCase();
+  });
+
   const rows = usersArray.map(function(u) {
-    return [
-      String(u.id).trim(),
-      String(u.password || '123456').trim(),
-      String(u.name).trim(),
-      String(u.role || 'STUDENT').trim().toUpperCase(),
-      String(u.gender || 'MALE').trim().toUpperCase(),
-      String(u.status || 'ACTIVE').trim().toUpperCase()
-    ];
+    return headers.map(function(h) {
+      if (h === 'id') return String(u.id || '').trim();
+      if (h === 'password') return String(u.password || '').trim();
+      if (h === 'name') return String(u.name || '').trim();
+      if (h === 'role') return String(u.role || 'STUDENT').trim().toUpperCase();
+      if (h === 'gender') return String(u.gender || 'MALE').trim().toUpperCase();
+      if (h === 'status') return String(u.status || 'ACTIVE').trim().toUpperCase();
+      if (h === 'must_change_password') return String(u.must_change_password || 'TRUE').trim().toUpperCase();
+      return u[h] !== undefined ? String(u[h]) : '';
+    });
   });
   
   if (rows.length > 0) {
     const startRow = sheet.getLastRow() + 1;
-    sheet.getRange(startRow, 1, rows.length, 2).setNumberFormat('@');
-    sheet.getRange(startRow, 1, rows.length, 6).setValues(rows);
+    sheet.getRange(startRow, 1, rows.length, headers.length).setNumberFormat('@');
+    sheet.getRange(startRow, 1, rows.length, headers.length).setValues(rows);
   }
   
   updateMetadataTimestamp('users');
@@ -1502,11 +1681,35 @@ function onOpen(e) {
       .addItem('📝 Buat / Inisialisasi Sheet Database & Preview Soal (exam_papers & preview_soal)', 'setupExamSheetsManual')
       .addItem('🔍 Refresh Preview Soal Sekarang', 'refreshExamPreviewManual')
       .addSeparator()
+      .addItem('🔐 Wajibkan Semua Akun Ganti Password Saat Login', 'forceAllUsersPasswordReset')
       .addItem('🌐 Sinkronkan Perubahan Spreadsheet ke Website Sekarang', 'forceSyncAllTablesToWeb')
       .addToUi();
   } catch (err) {
     console.warn('onOpen menu error:', err);
   }
+}
+
+/**
+ * Menandai SELURUH baris di sheet 'users' dengan must_change_password = TRUE
+ * sehingga semua akun (Admin, Dosen, Mahasiswa) diwajibkan mengganti password saat login berikutnya.
+ */
+function forceAllUsersPasswordReset() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('users');
+  if (!sheet) return;
+  const mcpColIdx = ensureUsersMustChangePasswordColumn(sheet);
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    const vals = [];
+    for (let i = 2; i <= lastRow; i++) {
+      vals.push(['TRUE']);
+    }
+    const rng = sheet.getRange(2, mcpColIdx + 1, vals.length, 1);
+    rng.setNumberFormat('@');
+    rng.setValues(vals);
+  }
+  updateMetadataTimestamp('users');
+  invalidateSheetCache('users');
 }
 
 /**

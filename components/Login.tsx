@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { login } from '../services/mockData';
+import { login } from '../services/dataService';
 import { User } from '../types';
 
 interface LoginProps {
@@ -21,13 +21,9 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
 
     try {
       const user = await login(id, password);
-      if (user) {
-        onLogin(user);
-      } else {
-        setError('بيانات الدخول غير صحيحة. يرجى التأكد من الرقم أو كلمة المرور.');
-      }
-    } catch (err) {
-      setError('حدث خطأ أثناء تسجيل الدخول.');
+      onLogin(user);
+    } catch (err: any) {
+      setError(err?.message || 'بيانات الدخول غير صحيحة. يرجى التأكد من الرقم أو كلمة المرور.');
     } finally {
       setLoading(false);
     }

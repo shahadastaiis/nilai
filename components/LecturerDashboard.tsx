@@ -14,7 +14,7 @@ import {
   bulkSaveRemidiScores,
   generateLecturerSubjectPdf,
   resolveAdminWhatsAppNumber
-} from '../services/mockData';
+} from '../services/dataService';
 import { showSuccess, showError, confirmAction } from '../utils/swal';
 import { LecturerExamEditor } from './ExamQuestionManager';
 

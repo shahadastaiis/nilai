@@ -1,38 +1,355 @@
 <?php
 /**
- * SIAKAD جامعة الإمام الشافعي - High-Speed cPanel Cache & Two-Way Sync Bridge (api-cache.php)
+ * SIAKAD جامعة الإمام الشافعي - Secure Single-Boundary API Gateway & Private Cache (api-cache.php)
  *
- * Cara Kerja:
- * 1. Menyimpan salinan seluruh tabel Google Spreadsheet di server cPanel lokal (.siakad_cache_store.json)
- *    sehingga operasi baca (Login, Buka Dashboard, Pindah Menu) dilayani dalam ~0.02 detik dari cPanel.
- * 2. Setiap perubahan dari Website (Simpan Nilai, Edit Nilai, Tambah Data, Setujui Izin Edit)
- *    langsung memperbarui cache di cPanel sekaligus diteruskan ke Google Spreadsheet.
- * 3. Setiap perubahan manual di Google Spreadsheet otomatis terdeteksi melalui pengecekan METADATA / GET_ALL
- *    dan langsung memperbarui cache di cPanel (Sinkronisasi 2 Arah 100%).
+ * Arsitektur Keamanan (Single Security Boundary di Server cPanel PHP):
+ * 1. Seluruh rahasia (GAS_URL, API_SECRET, SESSION_SECRET), file cache, dan log rate-limit
+ *    disimpan di direktori privat DI LUAR public_html (../siakad_private/).
+ * 2. Autentikasi (LOGIN), verifikasi password bcrypt/Argon2 (password_verify), sesi cookie
+ *    bertanda tangan HMAC-SHA256 (HttpOnly; Secure; SameSite=Strict), rate limiting, dan
+ *    status wajib ganti password (mustChangePassword) ditegakkan 100% di server PHP.
+ * 3. Seluruh respons baca (GET_ALL, GET_ENTITY, METADATA, PDF) disaring berdasarkan peran
+ *    (RBAC) & gender SEBELUM dikirim, termasuk saat dilayani dari file cache lokal.
+ * 4. Kolom password dibuang 100% dari setiap respons (bahkan untuk Super Admin).
+ * 5. Cache lokal HANYA boleh ditulis dari respons resmi Google Apps Script (tidak ada lagi
+ *    CPANEL_CACHE_UPDATE atau _cacheSnapshot dari browser).
+ * 6. Setiap panggilan ke Google Apps Script menggunakan TLS terverifikasi penuh + API_SECRET
+ *    + identitas _actor terverifikasi untuk pengecekan ulang Lapisan Kedua di Code.gs.
  */
 
 error_reporting(0);
 ini_set('display_errors', '0');
 
 header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: strict-origin-when-cross-origin');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
+
+// ============================================================================
+// 1. MUAT KONFIGURASI PRIVAT DI LUAR public_html
+// ============================================================================
+$envPrivateDir = getenv('SIAKAD_PRIVATE_DIR');
+$PRIVATE_DIR = ($envPrivateDir && is_dir($envPrivateDir))
+    ? rtrim($envPrivateDir, DIRECTORY_SEPARATOR)
+    : dirname(__DIR__) . DIRECTORY_SEPARATOR . 'siakad_private';
+
+$CONFIG_FILE = $PRIVATE_DIR . DIRECTORY_SEPARATOR . 'config.php';
+$config = array();
+if (is_file($CONFIG_FILE)) {
+    $loaded = @include $CONFIG_FILE;
+    if (is_array($loaded)) {
+        $config = $loaded;
+    }
+}
+
+$GAS_URL = isset($config['GAS_URL']) && is_string($config['GAS_URL']) ? trim($config['GAS_URL']) : trim((string)getenv('SIAKAD_GAS_URL'));
+$API_SECRET = isset($config['API_SECRET']) && is_string($config['API_SECRET']) ? trim($config['API_SECRET']) : trim((string)getenv('SIAKAD_API_SECRET'));
+$SESSION_SECRET = isset($config['SESSION_SECRET']) && is_string($config['SESSION_SECRET']) ? trim($config['SESSION_SECRET']) : trim((string)getenv('SIAKAD_SESSION_SECRET'));
+$ALLOWED_ORIGINS = isset($config['ALLOWED_ORIGINS']) && is_array($config['ALLOWED_ORIGINS'])
+    ? $config['ALLOWED_ORIGINS']
+    : array('https://nilai.stai-imamsyafii.ac.id', 'https://www.nilai.stai-imamsyafii.ac.id');
+$CACHE_MAX_AGE_SECONDS = isset($config['CACHE_MAX_AGE_SECONDS']) ? max(5, intval($config['CACHE_MAX_AGE_SECONDS'])) : 15;
+$SESSION_TTL_SECONDS = isset($config['SESSION_TTL_SECONDS']) ? max(1800, intval($config['SESSION_TTL_SECONDS'])) : 43200;
+
+$CACHE_FILE = $PRIVATE_DIR . DIRECTORY_SEPARATOR . 'cache.json';
+$RATE_LIMIT_DIR = $PRIVATE_DIR . DIRECTORY_SEPARATOR . 'ratelimit';
+
+// Hapus sisa file cache lama di public_html jika masih tertinggal dari versi lama
+$legacyCache = __DIR__ . DIRECTORY_SEPARATOR . '.siakad_cache_store.json';
+if (is_file($legacyCache)) {
+    @unlink($legacyCache);
+}
+
+// ============================================================================
+// 2. CORS KETAT (TANPA WILDCARD '*') & CSRF PROTECTION
+// ============================================================================
+function get_current_origin() {
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower($_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
+        || (isset($_SERVER['SERVER_PORT']) && intval($_SERVER['SERVER_PORT']) === 443);
+    $scheme = $isHttps ? 'https' : 'http';
+    $host = isset($_SERVER['HTTP_HOST']) ? trim($_SERVER['HTTP_HOST']) : '';
+    return $host !== '' ? ($scheme . '://' . $host) : '';
+}
+
+function is_origin_allowed($origin, $allowedOrigins) {
+    if ($origin === '') return false;
+    $normalized = rtrim(strtolower($origin), '/');
+    foreach ($allowedOrigins as $ao) {
+        if (rtrim(strtolower((string)$ao), '/') === $normalized) {
+            return true;
+        }
+    }
+    $selfOrigin = rtrim(strtolower(get_current_origin()), '/');
+    return ($selfOrigin !== '' && $normalized === $selfOrigin);
+}
+
+$requestOrigin = isset($_SERVER['HTTP_ORIGIN']) ? trim($_SERVER['HTTP_ORIGIN']) : '';
+if ($requestOrigin !== '') {
+    if (is_origin_allowed($requestOrigin, $ALLOWED_ORIGINS)) {
+        header('Access-Control-Allow-Origin: ' . $requestOrigin);
+        header('Access-Control-Allow-Credentials: true');
+        header('Vary: Origin');
+    } else {
+        http_response_code(403);
+        echo json_encode(array('success' => false, 'code' => 'ORIGIN_NOT_ALLOWED', 'message' => 'Origin tidak diizinkan.'));
+        exit;
+    }
+}
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, X-Requested-With');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    echo json_encode(array('ok' => true));
+    http_response_code(204);
     exit;
 }
 
-$GAS_URL = 'https://script.google.com/macros/s/AKfycbzbanW-yQWFxF3AD46vz77tY9gjQYIFxIzzY_a3n5wyFjdROsGjL0BvxmR9w5ab-LzX/exec';
-$CACHE_FILE = __DIR__ . DIRECTORY_SEPARATOR . '.siakad_cache_store.json';
-$CACHE_MAX_AGE_SECONDS = 12; // Segarkan dari Google Spreadsheet jika cache lebih tua dari 12 detik saat diminta
+// Fail-closed jika konfigurasi privat belum disiapkan
+if (
+    $GAS_URL === '' ||
+    $API_SECRET === '' ||
+    $SESSION_SECRET === '' ||
+    strpos($API_SECRET, 'GANTI_DENGAN_') === 0 ||
+    strpos($SESSION_SECRET, 'GANTI_DENGAN_') === 0 ||
+    strpos($GAS_URL, 'GANTI_DENGAN_') !== false
+) {
+    http_response_code(503);
+    echo json_encode(array(
+        'success' => false,
+        'code' => 'SERVER_NOT_CONFIGURED',
+        'message' => 'Konfigurasi privat server SIAKAD belum dipasang. Hubungi administrator.'
+    ), JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if (!is_dir($PRIVATE_DIR)) {
+    @mkdir($PRIVATE_DIR, 0700, true);
+}
+if (!is_dir($RATE_LIMIT_DIR)) {
+    @mkdir($RATE_LIMIT_DIR, 0700, true);
+}
+
+// ============================================================================
+// 3. HELPER KRIPTOGRAFI, SESI COOKIE, RATE LIMIT & KEBIJAKAN PASSWORD
+// ============================================================================
+function base64url_encode($data) {
+    return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+}
+
+function base64url_decode($data) {
+    $pad = strlen($data) % 4;
+    if ($pad > 0) $data .= str_repeat('=', 4 - $pad);
+    return base64_decode(strtr($data, '-_', '+/'), true);
+}
+
+function is_https_request() {
+    return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower($_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
+        || (isset($_SERVER['SERVER_PORT']) && intval($_SERVER['SERVER_PORT']) === 443);
+}
+
+function is_bcrypt_or_argon_hash($val) {
+    $s = trim((string)$val);
+    return (
+        strpos($s, '$2y$') === 0 ||
+        strpos($s, '$2a$') === 0 ||
+        strpos($s, '$2b$') === 0 ||
+        strpos($s, '$argon2id$') === 0 ||
+        strpos($s, '$argon2i$') === 0
+    );
+}
+
+function is_truthy_flag($val) {
+    if ($val === true || $val === 1) return true;
+    $s = strtolower(trim((string)$val));
+    return ($s === 'true' || $s === '1' || $s === 'yes');
+}
+
+function is_falsey_flag($val) {
+    if ($val === false || $val === 0) return true;
+    $s = strtolower(trim((string)$val));
+    return ($s === 'false' || $s === '0' || $s === 'no');
+}
 
 /**
- * HTTP Request Helper ke Google Apps Script (Mendukung Redirect 302 Google Script)
+ * Menentukan apakah akun WAJIB mengganti password di server.
+ * Kebijakan migrasi menyeluruh:
+ * - Jika password masih plaintext (belum bcrypt/argon2) -> WAJIB GANTI (true)
+ * - Jika kolom must_change_password tidak secara eksplisit FALSE -> WAJIB GANTI (true)
  */
+function user_must_change_password($rawUser) {
+    $storedPass = isset($rawUser['password']) ? trim((string)$rawUser['password']) : '';
+    if (!is_bcrypt_or_argon_hash($storedPass)) {
+        return true;
+    }
+    if (array_key_exists('must_change_password', $rawUser)) {
+        $flag = $rawUser['must_change_password'];
+        if (trim((string)$flag) === '') {
+            return true;
+        }
+        return !is_falsey_flag($flag);
+    }
+    return false;
+}
+
+function compute_password_fingerprint($storedPassword, $secret) {
+    return substr(hash_hmac('sha256', trim((string)$storedPassword), $secret), 0, 16);
+}
+
+function create_session_token($rawUser, $secret, $ttlSeconds) {
+    $now = time();
+    $payload = array(
+        'uid' => trim((string)$rawUser['id']),
+        'name' => trim((string)(isset($rawUser['name']) ? $rawUser['name'] : '')),
+        'role' => strtoupper(trim((string)(isset($rawUser['role']) ? $rawUser['role'] : 'STUDENT'))),
+        'gender' => strtoupper(trim((string)(isset($rawUser['gender']) ? $rawUser['gender'] : 'MALE'))),
+        'status' => strtoupper(trim((string)(isset($rawUser['status']) ? $rawUser['status'] : 'ACTIVE'))),
+        'mcp' => user_must_change_password($rawUser),
+        'v' => compute_password_fingerprint(isset($rawUser['password']) ? $rawUser['password'] : '', $secret),
+        'iat' => $now,
+        'exp' => $now + $ttlSeconds,
+    );
+    $encoded = base64url_encode(json_encode($payload, JSON_UNESCAPED_UNICODE));
+    $sig = base64url_encode(hash_hmac('sha256', $encoded, $secret, true));
+    return $encoded . '.' . $sig;
+}
+
+function set_session_cookie($token, $ttlSeconds) {
+    $secure = is_https_request();
+    $expires = $ttlSeconds > 0 ? (time() + $ttlSeconds) : (time() - 3600);
+    if (PHP_VERSION_ID >= 70300) {
+        setcookie('siakad_session', $token, array(
+            'expires' => $expires,
+            'path' => '/',
+            'secure' => $secure,
+            'httponly' => true,
+            'samesite' => 'Strict',
+        ));
+    } else {
+        setcookie('siakad_session', $token, $expires, '/; samesite=Strict', '', $secure, true);
+    }
+}
+
+function clear_session_cookie() {
+    set_session_cookie('', -3600);
+}
+
+function parse_session_cookie($secret) {
+    if (!isset($_COOKIE['siakad_session']) || !is_string($_COOKIE['siakad_session'])) {
+        return null;
+    }
+    $parts = explode('.', trim($_COOKIE['siakad_session']));
+    if (count($parts) !== 2) return null;
+    $encoded = $parts[0];
+    $sig = $parts[1];
+    $expected = base64url_encode(hash_hmac('sha256', $encoded, $secret, true));
+    if (!hash_equals($expected, $sig)) return null;
+
+    $decoded = json_decode((string)base64url_decode($encoded), true);
+    if (!is_array($decoded) || empty($decoded['uid']) || empty($decoded['exp'])) return null;
+    if (intval($decoded['exp']) < time()) return null;
+    return $decoded;
+}
+
+function sanitize_user_record($rawUser) {
+    $role = strtoupper(trim((string)(isset($rawUser['role']) ? $rawUser['role'] : 'STUDENT')));
+    $gender = strtoupper(trim((string)(isset($rawUser['gender']) ? $rawUser['gender'] : 'MALE')));
+    $status = strtoupper(trim((string)(isset($rawUser['status']) ? $rawUser['status'] : 'ACTIVE')));
+    return array(
+        'id' => trim((string)(isset($rawUser['id']) ? $rawUser['id'] : '')),
+        'name' => trim((string)(isset($rawUser['name']) ? $rawUser['name'] : '')),
+        'role' => $role,
+        'gender' => $gender === 'FEMALE' ? 'FEMALE' : 'MALE',
+        'status' => $status !== '' ? $status : 'ACTIVE',
+        'mustChangePassword' => user_must_change_password($rawUser),
+    );
+}
+
+function validate_strong_password($newPass, $userId, $currentPass = null) {
+    $clean = trim((string)$newPass);
+    if (mb_strlen($clean, 'UTF-8') < 8) {
+        return 'كلمة المرور قصيرة جداً؛ يجب أن تحتوي على 8 أحرف على الأقل وتتضمن حروفاً وأرقاماً.';
+    }
+    if (!preg_match('/[A-Za-z\p{Arabic}]/u', $clean) || !preg_match('/[0-9]/', $clean)) {
+        return 'يجب أن تحتوي كلمة المرور الجديدة على حروف وأرقام معاً (8 خانات على الأقل).';
+    }
+    $lower = strtolower($clean);
+    $cleanId = strtolower(trim((string)$userId));
+    if ($cleanId !== '' && $lower === $cleanId) {
+        return 'لا يمكن استخدام الرقم الأكاديمي أو الوظيفي ككلمة مرور جديدة.';
+    }
+    $weakList = array('123456', '12345678', '123456789', 'password', 'password123', 'qwerty123', 'admin123', 'admin1234', 'stai1234', 'siakad123');
+    if (in_array($lower, $weakList, true)) {
+        return 'كلمة المرور المختارة ضعيفة وشائعة جداً؛ يرجى اختيار كلمة مرور أقوى.';
+    }
+    if ($currentPass !== null && hash_equals(trim((string)$currentPass), $clean)) {
+        return 'يجب أن تكون كلمة المرور الجديدة مختلفة عن كلمة المرور الحالية.';
+    }
+    return null;
+}
+
+function get_client_ip() {
+    if (!empty($_SERVER['REMOTE_ADDR'])) {
+        return trim((string)$_SERVER['REMOTE_ADDR']);
+    }
+    return 'unknown';
+}
+
+function check_rate_limit($dir, $bucketKey, $maxAttempts, $windowSeconds) {
+    $file = $dir . DIRECTORY_SEPARATOR . hash('sha256', $bucketKey) . '.json';
+    $now = time();
+    $entries = array();
+    if (is_file($file)) {
+        $raw = @file_get_contents($file);
+        $decoded = @json_decode((string)$raw, true);
+        if (is_array($decoded)) {
+            foreach ($decoded as $ts) {
+                if (intval($ts) > ($now - $windowSeconds)) {
+                    $entries[] = intval($ts);
+                }
+            }
+        }
+    }
+    if (count($entries) >= $maxAttempts) {
+        $oldest = min($entries);
+        $retryAfter = max(1, ($oldest + $windowSeconds) - $now);
+        return array('allowed' => false, 'retryAfter' => $retryAfter);
+    }
+    return array('allowed' => true, 'retryAfter' => 0);
+}
+
+function record_rate_limit_failure($dir, $bucketKey, $windowSeconds) {
+    $file = $dir . DIRECTORY_SEPARATOR . hash('sha256', $bucketKey) . '.json';
+    $now = time();
+    $entries = array();
+    if (is_file($file)) {
+        $raw = @file_get_contents($file);
+        $decoded = @json_decode((string)$raw, true);
+        if (is_array($decoded)) {
+            foreach ($decoded as $ts) {
+                if (intval($ts) > ($now - $windowSeconds)) {
+                    $entries[] = intval($ts);
+                }
+            }
+        }
+    }
+    $entries[] = $now;
+    @file_put_contents($file, json_encode($entries), LOCK_EX);
+    @chmod($file, 0600);
+}
+
+function clear_rate_limit($dir, $bucketKey) {
+    $file = $dir . DIRECTORY_SEPARATOR . hash('sha256', $bucketKey) . '.json';
+    if (is_file($file)) {
+        @unlink($file);
+    }
+}
+
+// ============================================================================
+// 4. KOMUNIKASI TERENKRIPSI PENUH KE GOOGLE APPS SCRIPT + CACHE PRIVAT
+// ============================================================================
 function request_gas($url, $method = 'GET', $postBody = null, $timeoutSec = 25) {
     if (function_exists('curl_init')) {
         $ch = curl_init();
@@ -42,8 +359,8 @@ function request_gas($url, $method = 'GET', $postBody = null, $timeoutSec = 25) 
         curl_setopt($ch, CURLOPT_MAXREDIRS, 5);
         curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSec);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
 
         if ($method === 'POST') {
             curl_setopt($ch, CURLOPT_POST, true);
@@ -65,9 +382,9 @@ function request_gas($url, $method = 'GET', $postBody = null, $timeoutSec = 25) 
         if ($response !== false && $httpCode >= 200 && $httpCode < 400) {
             return $response;
         }
+        return null;
     }
 
-    // Fallback menggunakan stream context jika cURL tidak aktif
     $opts = array(
         'http' => array(
             'method' => $method,
@@ -78,8 +395,8 @@ function request_gas($url, $method = 'GET', $postBody = null, $timeoutSec = 25) 
             'header' => "Content-Type: text/plain;charset=utf-8\r\nAccept: application/json\r\n"
         ),
         'ssl' => array(
-            'verify_peer' => false,
-            'verify_peer_name' => false
+            'verify_peer' => true,
+            'verify_peer_name' => true
         )
     );
     if ($method === 'POST' && $postBody !== null) {
@@ -90,9 +407,13 @@ function request_gas($url, $method = 'GET', $postBody = null, $timeoutSec = 25) 
     return $res !== false ? $res : null;
 }
 
-/**
- * Membaca cache lokal di cPanel dengan aman (Shared Lock)
- */
+function build_gas_get_url($gasUrl, $apiSecret, $params) {
+    $params['apiSecret'] = $apiSecret;
+    $params['_t'] = round(microtime(true) * 1000);
+    $sep = strpos($gasUrl, '?') !== false ? '&' : '?';
+    return $gasUrl . $sep . http_build_query($params);
+}
+
 function read_local_cache($cacheFile) {
     if (!is_file($cacheFile)) return null;
     $fp = @fopen($cacheFile, 'r');
@@ -103,13 +424,10 @@ function read_local_cache($cacheFile) {
     @fclose($fp);
     if (!$raw) return null;
     $decoded = @json_decode($raw, true);
-    if (!is_array($decoded) || !isset($decoded['data'])) return null;
+    if (!is_array($decoded) || !isset($decoded['data']) || !is_array($decoded['data'])) return null;
     return $decoded;
 }
 
-/**
- * Menulis cache lokal di cPanel dengan aman (Exclusive Lock)
- */
 function write_local_cache($cacheFile, $dataArray) {
     if (!is_array($dataArray) || !isset($dataArray['users'])) return false;
     $wrapper = array(
@@ -130,201 +448,1466 @@ function write_local_cache($cacheFile, $dataArray) {
         @flock($fp, LOCK_UN);
     }
     @fclose($fp);
+    @chmod($cacheFile, 0600);
     return true;
 }
 
-/**
- * Tarik seluruh data segar dari Google Spreadsheet dan simpan ke cache cPanel
- */
-function fetch_and_cache_all($gasUrl, $cacheFile) {
-    $sep = strpos($gasUrl, '?') !== false ? '&' : '?';
-    $targetUrl = $gasUrl . $sep . 'action=GET_ALL&force=1&_t=' . round(microtime(true) * 1000);
-    $raw = request_gas($targetUrl, 'GET', null, 25);
+function mark_cache_stale($cacheFile) {
+    $cacheObj = read_local_cache($cacheFile);
+    if ($cacheObj && isset($cacheObj['data'])) {
+        $wrapper = array(
+            'updatedAt' => 0,
+            'updatedAtMs' => 0,
+            'data' => $cacheObj['data']
+        );
+        @file_put_contents($cacheFile, json_encode($wrapper, JSON_UNESCAPED_UNICODE), LOCK_EX);
+        @chmod($cacheFile, 0600);
+    }
+}
+
+function fetch_and_cache_all($gasUrl, $apiSecret, $cacheFile) {
+    $url = build_gas_get_url($gasUrl, $apiSecret, array('action' => 'GET_ALL', 'force' => '1'));
+    $raw = request_gas($url, 'GET', null, 30);
     if (!$raw) return null;
     $decoded = @json_decode($raw, true);
-    if (is_array($decoded) && isset($decoded['users'])) {
+    if (is_array($decoded) && isset($decoded['users']) && is_array($decoded['users'])) {
         write_local_cache($cacheFile, $decoded);
         return $decoded;
     }
     return null;
 }
 
+function fetch_and_cache_entity($gasUrl, $apiSecret, $cacheFile, $entity) {
+    $url = build_gas_get_url($gasUrl, $apiSecret, array('action' => 'GET_ENTITY', 'entity' => $entity, 'force' => '1'));
+    $raw = request_gas($url, 'GET', null, 20);
+    if (!$raw) return null;
+    $decoded = @json_decode($raw, true);
+    if (is_array($decoded) && isset($decoded[$entity]) && is_array($decoded[$entity])) {
+        $cacheObj = read_local_cache($cacheFile);
+        if ($cacheObj && isset($cacheObj['data'])) {
+            $cacheObj['data'][$entity] = $decoded[$entity];
+            if (!isset($cacheObj['data']['metadata']) || !is_array($cacheObj['data']['metadata'])) {
+                $cacheObj['data']['metadata'] = array();
+            }
+            $cacheObj['data']['metadata'][$entity] = round(microtime(true) * 1000);
+            write_local_cache($cacheFile, $cacheObj['data']);
+        }
+        return $decoded[$entity];
+    }
+    return null;
+}
+
+function get_dataset_for_internal_use($gasUrl, $apiSecret, $cacheFile, $maxAge, $forceFresh = false, $preferFast = false) {
+    $cacheObj = read_local_cache($cacheFile);
+    if (!$forceFresh && $cacheObj && isset($cacheObj['data'])) {
+        $age = time() - (isset($cacheObj['updatedAt']) ? intval($cacheObj['updatedAt']) : 0);
+        if ($preferFast || $age <= $maxAge) {
+            return array('data' => $cacheObj['data'], 'cached' => true, 'age' => $age);
+        }
+    }
+    $fresh = fetch_and_cache_all($gasUrl, $apiSecret, $cacheFile);
+    if ($fresh !== null) {
+        return array('data' => $fresh, 'cached' => false, 'age' => 0);
+    }
+    if ($cacheObj && isset($cacheObj['data'])) {
+        return array('data' => $cacheObj['data'], 'cached' => true, 'fallback' => true, 'age' => 999);
+    }
+    return null;
+}
+
+function find_raw_user_by_id($dataset, $userId) {
+    if (!isset($dataset['users']) || !is_array($dataset['users'])) return null;
+    $needle = strtolower(trim((string)$userId));
+    foreach ($dataset['users'] as $u) {
+        if (isset($u['id']) && strtolower(trim((string)$u['id'])) === $needle) {
+            return $u;
+        }
+    }
+    return null;
+}
+
 // ============================================================================
-// HANDLE GET REQUESTS
+// 5. OTORISASI EKSPLISIT (RBAC) & PENYARINGAN DATA PER PERAN (SEBELUM DIKIRIM!)
+// ============================================================================
+function role_is_super_admin($role) { return $role === 'ADMIN'; }
+function role_is_admin_putri($role) { return $role === 'ADMIN_PUTRI'; }
+function role_is_admin_soal_putra($role) { return $role === 'ADMIN_SOAL'; }
+function role_is_admin_soal_putri($role) { return $role === 'ADMIN_SOAL_PUTRI'; }
+function role_is_any_grade_admin($role) { return $role === 'ADMIN' || $role === 'ADMIN_PUTRI'; }
+function role_is_any_exam_admin($role) { return $role === 'ADMIN' || $role === 'ADMIN_SOAL' || $role === 'ADMIN_SOAL_PUTRI'; }
+
+function filter_dataset_for_actor($fullData, $actor) {
+    $role = strtoupper(trim((string)$actor['role']));
+    $uidLower = strtolower(trim((string)$actor['id']));
+
+    $users = isset($fullData['users']) && is_array($fullData['users']) ? $fullData['users'] : array();
+    $academicYears = isset($fullData['academic_years']) && is_array($fullData['academic_years']) ? $fullData['academic_years'] : array();
+    $masterSubjects = isset($fullData['master_subjects']) && is_array($fullData['master_subjects']) ? $fullData['master_subjects'] : array();
+    $classes = isset($fullData['classes']) && is_array($fullData['classes']) ? $fullData['classes'] : array();
+    $classSubjects = isset($fullData['class_subjects']) && is_array($fullData['class_subjects']) ? $fullData['class_subjects'] : array();
+    $enrollments = isset($fullData['student_enrollments']) && is_array($fullData['student_enrollments']) ? $fullData['student_enrollments'] : array();
+    $grades = isset($fullData['grades']) && is_array($fullData['grades']) ? $fullData['grades'] : array();
+    $editRequests = isset($fullData['grade_edit_requests']) && is_array($fullData['grade_edit_requests']) ? $fullData['grade_edit_requests'] : array();
+    $remidiSettings = isset($fullData['remidi_settings']) && is_array($fullData['remidi_settings']) ? $fullData['remidi_settings'] : array();
+    $remidiRecords = isset($fullData['remidi_records']) && is_array($fullData['remidi_records']) ? $fullData['remidi_records'] : array();
+    $adminWa = isset($fullData['admin_whatsapp']) && is_array($fullData['admin_whatsapp']) ? $fullData['admin_whatsapp'] : array();
+    $metadata = isset($fullData['metadata']) && is_array($fullData['metadata']) ? $fullData['metadata'] : array();
+
+    // Helper peta kelas -> gender
+    $classGenderMap = array();
+    foreach ($classes as $c) {
+        $cid = trim((string)(isset($c['id']) ? $c['id'] : ''));
+        if ($cid !== '') {
+            $classGenderMap[$cid] = strtoupper(trim((string)(isset($c['gender']) ? $c['gender'] : 'MALE'))) === 'FEMALE' ? 'FEMALE' : 'MALE';
+        }
+    }
+
+    // 1. SUPER ADMIN: Semua data, namun kolom password TETAP dibuang 100%!
+    if (role_is_super_admin($role)) {
+        return array(
+            'users' => array_values(array_map('sanitize_user_record', $users)),
+            'academic_years' => $academicYears,
+            'master_subjects' => $masterSubjects,
+            'classes' => $classes,
+            'class_subjects' => $classSubjects,
+            'student_enrollments' => $enrollments,
+            'grades' => $grades,
+            'grade_edit_requests' => $editRequests,
+            'remidi_settings' => $remidiSettings,
+            'remidi_records' => $remidiRecords,
+            'admin_whatsapp' => $adminWa,
+            'metadata' => $metadata,
+        );
+    }
+
+    // 2. ADMIN_PUTRI: Hanya lingkup FEMALE + semua LECTURER (yang mengajar kelas putri) + dirinya sendiri
+    if (role_is_admin_putri($role)) {
+        $femaleClassIds = array();
+        $filteredClasses = array();
+        foreach ($classes as $c) {
+            $cid = trim((string)(isset($c['id']) ? $c['id'] : ''));
+            if (isset($classGenderMap[$cid]) && $classGenderMap[$cid] === 'FEMALE') {
+                $femaleClassIds[$cid] = true;
+                $filteredClasses[] = $c;
+            }
+        }
+        $femaleCsIds = array();
+        $filteredCs = array();
+        foreach ($classSubjects as $cs) {
+            $cid = trim((string)(isset($cs['classId']) ? $cs['classId'] : ''));
+            if (isset($femaleClassIds[$cid])) {
+                $femaleCsIds[trim((string)$cs['id'])] = true;
+                $filteredCs[] = $cs;
+            }
+        }
+        $femaleEnrollIds = array();
+        $filteredEnrollments = array();
+        foreach ($enrollments as $enr) {
+            $cid = trim((string)(isset($enr['classId']) ? $enr['classId'] : ''));
+            if (isset($femaleClassIds[$cid])) {
+                $femaleEnrollIds[trim((string)$enr['id'])] = true;
+                $filteredEnrollments[] = $enr;
+            }
+        }
+        $filteredGrades = array();
+        foreach ($grades as $g) {
+            $csId = trim((string)(isset($g['classSubjectId']) ? $g['classSubjectId'] : ''));
+            $enrId = trim((string)(isset($g['enrollmentId']) ? $g['enrollmentId'] : ''));
+            if (isset($femaleCsIds[$csId]) || isset($femaleEnrollIds[$enrId])) {
+                $filteredGrades[] = $g;
+            }
+        }
+        $filteredReqs = array();
+        foreach ($editRequests as $r) {
+            $csId = trim((string)(isset($r['classSubjectId']) ? $r['classSubjectId'] : ''));
+            if (isset($femaleCsIds[$csId])) {
+                $filteredReqs[] = $r;
+            }
+        }
+        $filteredRemidi = array();
+        foreach ($remidiRecords as $rr) {
+            $rid = trim((string)(isset($rr['id']) ? $rr['id'] : ''));
+            if (strpos($rid, 'EXAMSETTINGS_') === 0) {
+                $filteredRemidi[] = $rr;
+                continue;
+            }
+            if ($rid === 'ADMIN_WA_SETTINGS_GLOBAL') {
+                continue;
+            }
+            $csId = trim((string)(isset($rr['classSubjectId']) ? $rr['classSubjectId'] : ''));
+            $cid = trim((string)(isset($rr['classId']) ? $rr['classId'] : ''));
+            if (isset($femaleCsIds[$csId]) || isset($femaleClassIds[$cid])) {
+                $filteredRemidi[] = $rr;
+            }
+        }
+        $filteredUsers = array();
+        foreach ($users as $u) {
+            $su = sanitize_user_record($u);
+            if (
+                strtolower($su['id']) === $uidLower ||
+                $su['role'] === 'LECTURER' ||
+                ($su['role'] === 'STUDENT' && $su['gender'] === 'FEMALE') ||
+                $su['role'] === 'ADMIN_PUTRI' ||
+                $su['role'] === 'ADMIN_SOAL_PUTRI'
+            ) {
+                $filteredUsers[] = $su;
+            }
+        }
+        return array(
+            'users' => $filteredUsers,
+            'academic_years' => $academicYears,
+            'master_subjects' => $masterSubjects,
+            'classes' => $filteredClasses,
+            'class_subjects' => $filteredCs,
+            'student_enrollments' => $filteredEnrollments,
+            'grades' => $filteredGrades,
+            'grade_edit_requests' => $filteredReqs,
+            'remidi_settings' => $remidiSettings,
+            'remidi_records' => $filteredRemidi,
+            'admin_whatsapp' => $adminWa,
+            'metadata' => $metadata,
+        );
+    }
+
+    // 3. ADMIN_SOAL (Putra) / ADMIN_SOAL_PUTRI (Putri): Hanya kelas, dosen, dan soal sesuai gender
+    if (role_is_admin_soal_putra($role) || role_is_admin_soal_putri($role)) {
+        $targetGender = role_is_admin_soal_putri($role) ? 'FEMALE' : 'MALE';
+        $scopedClassIds = array();
+        $filteredClasses = array();
+        foreach ($classes as $c) {
+            $cid = trim((string)(isset($c['id']) ? $c['id'] : ''));
+            if (isset($classGenderMap[$cid]) && $classGenderMap[$cid] === $targetGender) {
+                $scopedClassIds[$cid] = true;
+                $filteredClasses[] = $c;
+            }
+        }
+        $scopedCsIds = array();
+        $filteredCs = array();
+        foreach ($classSubjects as $cs) {
+            $cid = trim((string)(isset($cs['classId']) ? $cs['classId'] : ''));
+            if (isset($scopedClassIds[$cid])) {
+                $scopedCsIds[trim((string)$cs['id'])] = true;
+                $filteredCs[] = $cs;
+            }
+        }
+        $filteredRemidi = array();
+        foreach ($remidiRecords as $rr) {
+            $rid = trim((string)(isset($rr['id']) ? $rr['id'] : ''));
+            if (strpos($rid, 'EXAMSETTINGS_') === 0) {
+                $filteredRemidi[] = $rr;
+                continue;
+            }
+            if (strpos($rid, 'EXAMPAPER_') === 0) {
+                $csId = trim((string)(isset($rr['classSubjectId']) ? $rr['classSubjectId'] : ''));
+                $cid = trim((string)(isset($rr['classId']) ? $rr['classId'] : ''));
+                if (isset($scopedCsIds[$csId]) || isset($scopedClassIds[$cid])) {
+                    $filteredRemidi[] = $rr;
+                }
+            }
+        }
+        $filteredUsers = array();
+        foreach ($users as $u) {
+            $su = sanitize_user_record($u);
+            if (strtolower($su['id']) === $uidLower || $su['role'] === 'LECTURER') {
+                $filteredUsers[] = $su;
+            }
+        }
+        return array(
+            'users' => $filteredUsers,
+            'academic_years' => $academicYears,
+            'master_subjects' => $masterSubjects,
+            'classes' => $filteredClasses,
+            'class_subjects' => $filteredCs,
+            'student_enrollments' => array(),
+            'grades' => array(),
+            'grade_edit_requests' => array(),
+            'remidi_settings' => $remidiSettings,
+            'remidi_records' => $filteredRemidi,
+            'admin_whatsapp' => $adminWa,
+            'metadata' => $metadata,
+        );
+    }
+
+    // 4. LECTURER (DOSEN): Hanya mata kuliah yang diampu, mahasiswa di kelasnya, nilai kelasnya, & soalnya sendiri
+    if ($role === 'LECTURER') {
+        $myCsIds = array();
+        $myClassIds = array();
+        $filteredCs = array();
+        foreach ($classSubjects as $cs) {
+            if (strtolower(trim((string)(isset($cs['lecturerId']) ? $cs['lecturerId'] : ''))) === $uidLower) {
+                $csId = trim((string)$cs['id']);
+                $cid = trim((string)$cs['classId']);
+                $myCsIds[$csId] = true;
+                $myClassIds[$cid] = true;
+                $filteredCs[] = $cs;
+            }
+        }
+        $filteredClasses = array();
+        foreach ($classes as $c) {
+            if (isset($myClassIds[trim((string)$c['id'])])) {
+                $filteredClasses[] = $c;
+            }
+        }
+        $myStudentIds = array();
+        $filteredEnrollments = array();
+        foreach ($enrollments as $enr) {
+            if (isset($myClassIds[trim((string)$enr['classId'])])) {
+                $filteredEnrollments[] = $enr;
+                $myStudentIds[strtolower(trim((string)$enr['studentId']))] = true;
+            }
+        }
+        $filteredGrades = array();
+        foreach ($grades as $g) {
+            if (isset($myCsIds[trim((string)$g['classSubjectId'])])) {
+                $filteredGrades[] = $g;
+            }
+        }
+        $filteredReqs = array();
+        foreach ($editRequests as $r) {
+            $reqLec = strtolower(trim((string)(isset($r['lecturerId']) ? $r['lecturerId'] : '')));
+            $csId = trim((string)(isset($r['classSubjectId']) ? $r['classSubjectId'] : ''));
+            if ($reqLec === $uidLower || isset($myCsIds[$csId])) {
+                $filteredReqs[] = $r;
+            }
+        }
+        $filteredRemidi = array();
+        foreach ($remidiRecords as $rr) {
+            $rid = trim((string)(isset($rr['id']) ? $rr['id'] : ''));
+            if (strpos($rid, 'EXAMSETTINGS_') === 0) {
+                $filteredRemidi[] = $rr;
+                continue;
+            }
+            if ($rid === 'ADMIN_WA_SETTINGS_GLOBAL') {
+                continue;
+            }
+            $csId = trim((string)(isset($rr['classSubjectId']) ? $rr['classSubjectId'] : ''));
+            if (isset($myCsIds[$csId])) {
+                $filteredRemidi[] = $rr;
+            }
+        }
+        $filteredUsers = array();
+        foreach ($users as $u) {
+            $su = sanitize_user_record($u);
+            $suIdLower = strtolower($su['id']);
+            if ($suIdLower === $uidLower || isset($myStudentIds[$suIdLower])) {
+                $filteredUsers[] = $su;
+            }
+        }
+        return array(
+            'users' => $filteredUsers,
+            'academic_years' => $academicYears,
+            'master_subjects' => $masterSubjects,
+            'classes' => $filteredClasses,
+            'class_subjects' => $filteredCs,
+            'student_enrollments' => $filteredEnrollments,
+            'grades' => $filteredGrades,
+            'grade_edit_requests' => $filteredReqs,
+            'remidi_settings' => $remidiSettings,
+            'remidi_records' => $filteredRemidi,
+            'admin_whatsapp' => $adminWa,
+            'metadata' => $metadata,
+        );
+    }
+
+    // 5. STUDENT (MAHASISWA): Hanya data dirinya, kelasnya, nilai PUBLISHED miliknya, & remidi PUBLISHED miliknya
+    // SAMA SEKALI TIDAK MENDAPATKAN: exam_papers, EXAMSETTINGS_*, EXAMPAPER_*, grade_edit_requests, admin_whatsapp, atau data mahasiswa lain!
+    $myEnrollIds = array();
+    $myClassIds = array();
+    $filteredEnrollments = array();
+    foreach ($enrollments as $enr) {
+        if (strtolower(trim((string)(isset($enr['studentId']) ? $enr['studentId'] : ''))) === $uidLower) {
+            $filteredEnrollments[] = $enr;
+            $myEnrollIds[trim((string)$enr['id'])] = true;
+            $myClassIds[trim((string)$enr['classId'])] = true;
+        }
+    }
+    $filteredClasses = array();
+    foreach ($classes as $c) {
+        if (isset($myClassIds[trim((string)$c['id'])])) {
+            $filteredClasses[] = $c;
+        }
+    }
+    $myPublishedCsIds = array();
+    $myMasterSubjIds = array();
+    $myLecturerIds = array();
+    $filteredCs = array();
+    foreach ($classSubjects as $cs) {
+        if (isset($myClassIds[trim((string)$cs['classId'])])) {
+            $filteredCs[] = $cs;
+            $myMasterSubjIds[trim((string)$cs['masterSubjectId'])] = true;
+            $myLecturerIds[strtolower(trim((string)$cs['lecturerId']))] = true;
+            if (strtoupper(trim((string)(isset($cs['status']) ? $cs['status'] : ''))) === 'PUBLISHED') {
+                $myPublishedCsIds[trim((string)$cs['id'])] = true;
+            }
+        }
+    }
+    $filteredMasters = array();
+    foreach ($masterSubjects as $ms) {
+        if (isset($myMasterSubjIds[trim((string)$ms['id'])])) {
+            $filteredMasters[] = $ms;
+        }
+    }
+    $filteredGrades = array();
+    foreach ($grades as $g) {
+        $enrId = trim((string)(isset($g['enrollmentId']) ? $g['enrollmentId'] : ''));
+        $csId = trim((string)(isset($g['classSubjectId']) ? $g['classSubjectId'] : ''));
+        if (isset($myEnrollIds[$enrId]) && isset($myPublishedCsIds[$csId])) {
+            $filteredGrades[] = $g;
+        }
+    }
+    $publishedRemidiYears = array();
+    foreach ($remidiSettings as $rs) {
+        if (is_truthy_flag(isset($rs['isPublished']) ? $rs['isPublished'] : false)) {
+            $publishedRemidiYears[trim((string)$rs['academicYearId'])] = true;
+        }
+    }
+    $filteredRemidi = array();
+    foreach ($remidiRecords as $rr) {
+        $rid = trim((string)(isset($rr['id']) ? $rr['id'] : ''));
+        if (
+            strpos($rid, 'EXAMPAPER_') === 0 ||
+            strpos($rid, 'EXAMSETTINGS_') === 0 ||
+            $rid === 'ADMIN_WA_SETTINGS_GLOBAL'
+        ) {
+            continue;
+        }
+        $stuId = strtolower(trim((string)(isset($rr['studentId']) ? $rr['studentId'] : '')));
+        $yearId = trim((string)(isset($rr['academicYearId']) ? $rr['academicYearId'] : ''));
+        if ($stuId === $uidLower && isset($publishedRemidiYears[$yearId])) {
+            $filteredRemidi[] = $rr;
+        }
+    }
+    $filteredUsers = array();
+    foreach ($users as $u) {
+        $su = sanitize_user_record($u);
+        $suIdLower = strtolower($su['id']);
+        if ($suIdLower === $uidLower || isset($myLecturerIds[$suIdLower])) {
+            $filteredUsers[] = $su;
+        }
+    }
+
+    return array(
+        'users' => $filteredUsers,
+        'academic_years' => $academicYears,
+        'master_subjects' => $filteredMasters,
+        'classes' => $filteredClasses,
+        'class_subjects' => $filteredCs,
+        'student_enrollments' => $filteredEnrollments,
+        'grades' => $filteredGrades,
+        'grade_edit_requests' => array(),
+        'remidi_settings' => $remidiSettings,
+        'remidi_records' => $filteredRemidi,
+        'admin_whatsapp' => array(),
+        'metadata' => $metadata,
+    );
+}
+
+/**
+ * Memverifikasi sesi aktif + menyinkronkan ulang terhadap tabel users (deteksi password berubah / akun dinonaktifkan).
+ */
+function resolve_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret) {
+    $session = parse_session_cookie($sessionSecret);
+    if (!$session) return null;
+
+    $bundle = get_dataset_for_internal_use($gasUrl, $apiSecret, $cacheFile, $maxAge, false, true);
+    if (!$bundle || !isset($bundle['data'])) return null;
+
+    $rawUser = find_raw_user_by_id($bundle['data'], $session['uid']);
+    if (!$rawUser) {
+        // Coba segarkan sekali jika user baru dibuat
+        $bundle = get_dataset_for_internal_use($gasUrl, $apiSecret, $cacheFile, $maxAge, true, false);
+        if (!$bundle || !isset($bundle['data'])) return null;
+        $rawUser = find_raw_user_by_id($bundle['data'], $session['uid']);
+        if (!$rawUser) return null;
+    }
+
+    $status = strtoupper(trim((string)(isset($rawUser['status']) ? $rawUser['status'] : 'ACTIVE')));
+    if ($status !== 'ACTIVE') return null;
+
+    $currentFp = compute_password_fingerprint(isset($rawUser['password']) ? $rawUser['password'] : '', $sessionSecret);
+    if (!isset($session['v']) || !hash_equals($currentFp, (string)$session['v'])) {
+        return null;
+    }
+
+    $sanitized = sanitize_user_record($rawUser);
+    return array(
+        'actor' => $sanitized,
+        'rawUser' => $rawUser,
+        'dataset' => $bundle['data'],
+    );
+}
+
+function require_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret, $allowMustChangePassword = false) {
+    $resolved = resolve_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret);
+    if (!$resolved) {
+        clear_session_cookie();
+        http_response_code(401);
+        echo json_encode(array(
+            'success' => false,
+            'code' => 'UNAUTHENTICATED',
+            'message' => 'Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.'
+        ), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if (!$allowMustChangePassword && !empty($resolved['actor']['mustChangePassword'])) {
+        http_response_code(403);
+        echo json_encode(array(
+            'success' => false,
+            'code' => 'PASSWORD_CHANGE_REQUIRED',
+            'message' => 'Anda wajib mengganti kata sandi terlebih dahulu sebelum mengakses data SIAKAD.'
+        ), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    return $resolved;
+}
+
+// ============================================================================
+// 6. HANDLE GET REQUESTS
 // ============================================================================
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $action = isset($_GET['action']) ? trim($_GET['action']) : 'PING';
     $force = isset($_GET['force']) && ($_GET['force'] === '1' || $_GET['force'] === 'true');
     $fast = isset($_GET['fast']) && ($_GET['fast'] === '1' || $_GET['fast'] === 'true');
 
-    // 1. Endpoint PING untuk deteksi cepat apakah cPanel PHP aktif
+    // 1. PING (tanpa membuka data sensitif)
     if ($action === 'PING') {
-        $cacheObj = read_local_cache($CACHE_FILE);
-        echo json_encode(array(
-            'ok' => true,
-            'engine' => 'cpanel-cache',
-            'hasCache' => $cacheObj !== null,
-            'updatedAt' => $cacheObj ? $cacheObj['updatedAt'] : 0
-        ));
+        echo json_encode(array('ok' => true, 'engine' => 'cpanel-secure-gateway'));
         exit;
     }
 
-    // 2. Endpoint GET_ALL (Instant 0.02s dari cPanel Cache jika tersedia)
+    // 2. SESSION (pemeriksaan sesi login saat browser dibuka)
+    if ($action === 'SESSION') {
+        $resolved = resolve_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET);
+        if (!$resolved) {
+            echo json_encode(array('authenticated' => false, 'user' => null), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        echo json_encode(array('authenticated' => true, 'user' => $resolved['actor']), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // Seluruh endpoint GET lainnya WAJIB sudah login & bebas mustChangePassword!
+    $auth = require_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET, false);
+    $actor = $auth['actor'];
+
+    // 3. GET_ALL (disaring penuh per peran SEBELUM dikirim, termasuk dari cache)
     if ($action === 'GET_ALL') {
-        $cacheObj = read_local_cache($CACHE_FILE);
-
-        // Jika mode cepat (fast=1) atau cache masih segar dan tidak dipaksa force=1, langsung kirim dari cPanel!
-        if ($cacheObj && isset($cacheObj['data'])) {
-            $age = time() - (isset($cacheObj['updatedAt']) ? intval($cacheObj['updatedAt']) : 0);
-            if ($fast || (!$force && $age <= $CACHE_MAX_AGE_SECONDS)) {
-                $out = $cacheObj['data'];
-                $out['_cached'] = true;
-                $out['_cacheAge'] = $age;
-                echo json_encode($out, JSON_UNESCAPED_UNICODE);
-                exit;
-            }
-        }
-
-        // Tarik data terbaru dari Google Spreadsheet dan perbarui cache cPanel
-        $fresh = fetch_and_cache_all($GAS_URL, $CACHE_FILE);
-        if ($fresh !== null) {
-            $fresh['_cached'] = false;
-            echo json_encode($fresh, JSON_UNESCAPED_UNICODE);
+        $bundle = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $force, $fast);
+        if (!$bundle || !isset($bundle['data'])) {
+            http_response_code(502);
+            echo json_encode(array('success' => false, 'message' => 'Gagal menghubungi Google Spreadsheet.'), JSON_UNESCAPED_UNICODE);
             exit;
         }
-
-        // Fallback anti-gagal: jika Google Spreadsheet sedang lambat/sibuk, tetap sajikan cache cPanel terakhir
-        if ($cacheObj && isset($cacheObj['data'])) {
-            $out = $cacheObj['data'];
-            $out['_cached'] = true;
-            $out['_fallback'] = true;
-            echo json_encode($out, JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-
-        http_response_code(502);
-        echo json_encode(array('success' => false, 'message' => 'Gagal menghubungi Google Spreadsheet.'));
+        $filtered = filter_dataset_for_actor($bundle['data'], $actor);
+        $filtered['_cached'] = !empty($bundle['cached']);
+        echo json_encode($filtered, JSON_UNESCAPED_UNICODE);
         exit;
     }
 
-    // 3. Endpoint METADATA (Cek perubahan di Google Spreadsheet)
+    // 4. METADATA (hanya timestamp pembaruan tabel yang relevan bagi peran)
     if ($action === 'METADATA') {
-        $sep = strpos($GAS_URL, '?') !== false ? '&' : '?';
-        $targetUrl = $GAS_URL . $sep . 'action=METADATA&force=1&_t=' . round(microtime(true) * 1000);
-        $raw = request_gas($targetUrl, 'GET', null, 15);
-        if ($raw) {
-            echo $raw;
-            exit;
-        }
-        $cacheObj = read_local_cache($CACHE_FILE);
-        if ($cacheObj && isset($cacheObj['data']['metadata'])) {
-            echo json_encode(array('metadata' => $cacheObj['data']['metadata']), JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-        echo json_encode(array('metadata' => new stdClass()));
-        exit;
-    }
-
-    // 4. Endpoint GET_ENTITY (Ambil 1 tabel spesifik & perbarui tabel tersebut di cache cPanel)
-    if ($action === 'GET_ENTITY') {
-        $entity = isset($_GET['entity']) ? trim($_GET['entity']) : '';
-        if ($entity === '') {
-            echo json_encode(array('success' => false, 'message' => 'Entity kosong'));
-            exit;
-        }
-
-        if (!$force) {
-            $cacheObj = read_local_cache($CACHE_FILE);
-            if ($cacheObj && isset($cacheObj['data'][$entity])) {
-                echo json_encode(array($entity => $cacheObj['data'][$entity]), JSON_UNESCAPED_UNICODE);
-                exit;
-            }
-        }
-
-        $sep = strpos($GAS_URL, '?') !== false ? '&' : '?';
-        $targetUrl = $GAS_URL . $sep . 'action=GET_ENTITY&entity=' . urlencode($entity) . '&force=1&_t=' . round(microtime(true) * 1000);
-        $raw = request_gas($targetUrl, 'GET', null, 20);
+        $url = build_gas_get_url($GAS_URL, $API_SECRET, array('action' => 'METADATA', 'force' => '1'));
+        $raw = request_gas($url, 'GET', null, 15);
+        $meta = array();
         if ($raw) {
             $decoded = @json_decode($raw, true);
-            if (is_array($decoded) && isset($decoded[$entity])) {
-                // Perbarui entitas tersebut di dalam cache cPanel
-                $cacheObj = read_local_cache($CACHE_FILE);
-                if ($cacheObj && isset($cacheObj['data'])) {
-                    $cacheObj['data'][$entity] = $decoded[$entity];
-                    if (!isset($cacheObj['data']['metadata']) || !is_array($cacheObj['data']['metadata'])) {
-                        $cacheObj['data']['metadata'] = array();
-                    }
-                    $cacheObj['data']['metadata'][$entity] = round(microtime(true) * 1000);
-                    write_local_cache($CACHE_FILE, $cacheObj['data']);
+            if (is_array($decoded) && isset($decoded['metadata']) && is_array($decoded['metadata'])) {
+                $meta = $decoded['metadata'];
+            }
+        }
+        if (empty($meta) && isset($auth['dataset']['metadata']) && is_array($auth['dataset']['metadata'])) {
+            $meta = $auth['dataset']['metadata'];
+        }
+        if ($actor['role'] === 'STUDENT') {
+            unset($meta['exam_papers'], $meta['grade_edit_requests'], $meta['admin_whatsapp']);
+        }
+        echo json_encode(array('metadata' => $meta), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 5. GET_ENTITY (ambil 1 tabel spesifik, segarkan cache privat, lalu saring per peran!)
+    if ($action === 'GET_ENTITY') {
+        $entity = isset($_GET['entity']) ? trim($_GET['entity']) : '';
+        $allowedEntities = array(
+            'users', 'academic_years', 'master_subjects', 'classes',
+            'class_subjects', 'student_enrollments', 'grades',
+            'grade_edit_requests', 'remidi_settings', 'remidi_records', 'admin_whatsapp'
+        );
+        if (!in_array($entity, $allowedEntities, true)) {
+            http_response_code(400);
+            echo json_encode(array('success' => false, 'message' => 'Entitas tidak valid.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if ($actor['role'] === 'STUDENT' && in_array($entity, array('grade_edit_requests', 'admin_whatsapp'), true)) {
+            echo json_encode(array($entity => array()), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if ($force) {
+            fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, $entity);
+        }
+        $bundle = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
+        if (!$bundle || !isset($bundle['data'])) {
+            http_response_code(502);
+            echo json_encode(array('success' => false, 'message' => 'Gagal mengambil entitas ' . $entity), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $filtered = filter_dataset_for_actor($bundle['data'], $actor);
+        echo json_encode(array($entity => isset($filtered[$entity]) ? $filtered[$entity] : array()), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // 6. GENERATE_PDF (KHS Mahasiswa — ketat: Mahasiswa hanya boleh mencetak KHS dirinya sendiri!)
+    if ($action === 'GENERATE_PDF') {
+        $studentId = isset($_GET['studentId']) ? trim($_GET['studentId']) : '';
+        $pdfType = isset($_GET['pdfType']) ? trim($_GET['pdfType']) : 'DEFAULT';
+        $yearId = isset($_GET['yearId']) ? trim($_GET['yearId']) : '';
+        if ($studentId === '') {
+            http_response_code(400);
+            echo json_encode(array('success' => false, 'message' => 'studentId kosong.'));
+            exit;
+        }
+        $allowed = false;
+        if (role_is_super_admin($actor['role'])) {
+            $allowed = true;
+        } elseif (role_is_admin_putri($actor['role'])) {
+            $targetStu = find_raw_user_by_id($auth['dataset'], $studentId);
+            $allowed = ($targetStu && strtoupper(trim((string)(isset($targetStu['gender']) ? $targetStu['gender'] : ''))) === 'FEMALE');
+        } elseif ($actor['role'] === 'STUDENT') {
+            $allowed = (strtolower($studentId) === strtolower($actor['id']));
+        }
+        if (!$allowed) {
+            http_response_code(403);
+            echo json_encode(array('success' => false, 'message' => 'Akses ditolak untuk mencetak KHS mahasiswa ini.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $url = build_gas_get_url($GAS_URL, $API_SECRET, array(
+            'action' => 'GENERATE_PDF',
+            'studentId' => $studentId,
+            'pdfType' => $pdfType,
+            'yearId' => $yearId
+        ));
+        $raw = request_gas($url, 'GET', null, 45);
+        echo $raw !== null ? $raw : json_encode(array('success' => false, 'message' => 'Gagal menghubungi server PDF.'));
+        exit;
+    }
+
+    // 7. GENERATE_LECTURER_PDF (Rekap Dosen — hanya Admin atau Dosen pengampu matkul tsb)
+    if ($action === 'GENERATE_LECTURER_PDF') {
+        $classSubjectId = isset($_GET['classSubjectId']) ? trim($_GET['classSubjectId']) : '';
+        $pdfType = isset($_GET['pdfType']) ? trim($_GET['pdfType']) : 'SEM1';
+        $yearId = isset($_GET['yearId']) ? trim($_GET['yearId']) : '';
+        $csList = isset($auth['dataset']['class_subjects']) ? $auth['dataset']['class_subjects'] : array();
+        $classes = isset($auth['dataset']['classes']) ? $auth['dataset']['classes'] : array();
+        $targetCs = null;
+        foreach ($csList as $cs) {
+            if (trim((string)$cs['id']) === $classSubjectId) { $targetCs = $cs; break; }
+        }
+        if (!$targetCs) {
+            http_response_code(404);
+            echo json_encode(array('success' => false, 'message' => 'Mata kuliah tidak ditemukan.'));
+            exit;
+        }
+        $allowed = false;
+        if (role_is_super_admin($actor['role'])) {
+            $allowed = true;
+        } elseif (role_is_admin_putri($actor['role'])) {
+            foreach ($classes as $c) {
+                if (trim((string)$c['id']) === trim((string)$targetCs['classId'])) {
+                    $allowed = (strtoupper(trim((string)$c['gender'])) === 'FEMALE');
+                    break;
                 }
             }
-            echo $raw;
+        } elseif ($actor['role'] === 'LECTURER') {
+            $allowed = (strtolower(trim((string)$targetCs['lecturerId'])) === strtolower($actor['id']));
+        }
+        if (!$allowed) {
+            http_response_code(403);
+            echo json_encode(array('success' => false, 'message' => 'Akses ditolak untuk mencetak rekap mata kuliah ini.'), JSON_UNESCAPED_UNICODE);
             exit;
         }
-
-        $cacheObj = read_local_cache($CACHE_FILE);
-        if ($cacheObj && isset($cacheObj['data'][$entity])) {
-            echo json_encode(array($entity => $cacheObj['data'][$entity]), JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-
-        http_response_code(502);
-        echo json_encode(array('success' => false, 'message' => 'Gagal mengambil entitas ' . $entity));
+        $url = build_gas_get_url($GAS_URL, $API_SECRET, array(
+            'action' => 'GENERATE_LECTURER_PDF',
+            'classSubjectId' => $classSubjectId,
+            'pdfType' => $pdfType,
+            'yearId' => $yearId
+        ));
+        $raw = request_gas($url, 'GET', null, 45);
+        echo $raw !== null ? $raw : json_encode(array('success' => false, 'message' => 'Gagal menghubungi server PDF.'));
         exit;
     }
 
-    // 5. Endpoint lainnya (GENERATE_PDF, GENERATE_LECTURER_PDF, dll.) langsung diteruskan ke GAS
-    $queryString = $_SERVER['QUERY_STRING'];
-    $sep = strpos($GAS_URL, '?') !== false ? '&' : '?';
-    $raw = request_gas($GAS_URL . $sep . $queryString, 'GET', null, 45);
-    if ($raw !== null) {
-        echo $raw;
-    } else {
-        http_response_code(502);
-        echo json_encode(array('success' => false, 'message' => 'Gagal menghubungi server PDF Spreadsheet.'));
+    // 8. GENERATE_EXAM_PDF (Naskah Soal Ujian — DILARANG KERAS untuk Mahasiswa!)
+    if ($action === 'GENERATE_EXAM_PDF') {
+        if ($actor['role'] === 'STUDENT') {
+            http_response_code(403);
+            echo json_encode(array('success' => false, 'message' => 'Akses ditolak.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $paperId = isset($_GET['paperId']) ? trim($_GET['paperId']) : '';
+        $templateId = isset($_GET['templateId']) ? trim($_GET['templateId']) : '';
+        $remidiList = isset($auth['dataset']['remidi_records']) ? $auth['dataset']['remidi_records'] : array();
+        $targetPaperRow = null;
+        foreach ($remidiList as $rr) {
+            if (trim((string)(isset($rr['id']) ? $rr['id'] : '')) === $paperId) {
+                $targetPaperRow = $rr;
+                break;
+            }
+        }
+        if (!$targetPaperRow) {
+            http_response_code(404);
+            echo json_encode(array('success' => false, 'message' => 'Naskah soal tidak ditemukan.'));
+            exit;
+        }
+        $csId = trim((string)(isset($targetPaperRow['classSubjectId']) ? $targetPaperRow['classSubjectId'] : ''));
+        $classId = trim((string)(isset($targetPaperRow['classId']) ? $targetPaperRow['classId'] : ''));
+        $allowed = false;
+        if (role_is_super_admin($actor['role'])) {
+            $allowed = true;
+        } elseif (role_is_admin_soal_putra($actor['role']) || role_is_admin_soal_putri($actor['role']) || role_is_admin_putri($actor['role'])) {
+            $expectedGender = (role_is_admin_soal_putri($actor['role']) || role_is_admin_putri($actor['role'])) ? 'FEMALE' : 'MALE';
+            foreach ($auth['dataset']['classes'] as $c) {
+                if (trim((string)$c['id']) === $classId) {
+                    $allowed = (strtoupper(trim((string)$c['gender'])) === $expectedGender);
+                    break;
+                }
+            }
+        } elseif ($actor['role'] === 'LECTURER') {
+            foreach ($auth['dataset']['class_subjects'] as $cs) {
+                if (trim((string)$cs['id']) === $csId && strtolower(trim((string)$cs['lecturerId'])) === strtolower($actor['id'])) {
+                    $allowed = true;
+                    break;
+                }
+            }
+        }
+        if (!$allowed) {
+            http_response_code(403);
+            echo json_encode(array('success' => false, 'message' => 'Akses ditolak untuk naskah soal ini.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $url = build_gas_get_url($GAS_URL, $API_SECRET, array(
+            'action' => 'GENERATE_EXAM_PDF',
+            'paperId' => $paperId,
+            'templateId' => $templateId
+        ));
+        $raw = request_gas($url, 'GET', null, 45);
+        echo $raw !== null ? $raw : json_encode(array('success' => false, 'message' => 'Gagal membuat PDF soal.'));
+        exit;
     }
+
+    http_response_code(400);
+    echo json_encode(array('success' => false, 'message' => 'Aksi GET tidak dikenali.'));
     exit;
 }
 
 // ============================================================================
-// HANDLE POST REQUESTS (SIMPAN DATA KE CPANEL CACHE + GOOGLE SPREADSHEET)
+// 7. HANDLE POST REQUESTS (CSRF CHECK + AUTH + RBAC + LAYER 2 FORWARDING)
 // ============================================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $rawBody = file_get_contents('php://input');
-    $body = @json_decode($rawBody, true);
-    $action = is_array($body) && isset($body['action']) ? trim($body['action']) : '';
-
-    // 1. Jika frontend atau Spreadsheet mengirimkan snapshot terbaru untuk disimpan di cPanel Cache
-    if ($action === 'CPANEL_CACHE_UPDATE' && isset($body['payload']) && is_array($body['payload'])) {
-        $ok = write_local_cache($CACHE_FILE, $body['payload']);
-        echo json_encode(array('success' => $ok));
+    // Proteksi CSRF: wajib header X-Requested-With + validasi Origin jika ada
+    $xrw = isset($_SERVER['HTTP_X_REQUESTED_WITH']) ? trim($_SERVER['HTTP_X_REQUESTED_WITH']) : '';
+    if ($xrw === '') {
+        http_response_code(403);
+        echo json_encode(array('success' => false, 'code' => 'CSRF_HEADER_MISSING', 'message' => 'Permintaan ditolak (header keamanan tidak lengkap).'), JSON_UNESCAPED_UNICODE);
         exit;
     }
 
-    // 2. Teruskan operasi tulis ke Google Spreadsheet
-    $rawResponse = request_gas($GAS_URL, 'POST', $rawBody, 30);
+    $rawBody = file_get_contents('php://input');
+    $body = @json_decode($rawBody, true);
+    if (!is_array($body) || empty($body['action'])) {
+        http_response_code(400);
+        echo json_encode(array('success' => false, 'message' => 'Format permintaan tidak valid.'));
+        exit;
+    }
 
-    // Jika client juga menyertakan snapshot terbaru di dalam body (_cacheSnapshot), langsung simpan ke cPanel
-    if (is_array($body) && isset($body['_cacheSnapshot']) && is_array($body['_cacheSnapshot'])) {
-        write_local_cache($CACHE_FILE, $body['_cacheSnapshot']);
-    } else {
-        // Tandai cache cPanel agar pembacaan berikutnya menarik pembaruan dari Spreadsheet
-        $cacheObj = read_local_cache($CACHE_FILE);
-        if ($cacheObj && isset($cacheObj['data'])) {
-            $wrapper = array(
-                'updatedAt' => 0,
-                'updatedAtMs' => 0,
-                'data' => $cacheObj['data']
+    $action = trim((string)$body['action']);
+    $payload = isset($body['payload']) ? $body['payload'] : null;
+
+    // Blokir permanen aksi berbahaya dari versi lama
+    if ($action === 'CPANEL_CACHE_UPDATE') {
+        http_response_code(403);
+        echo json_encode(array('success' => false, 'message' => 'Aksi tidak diizinkan.'));
+        exit;
+    }
+
+    // ------------------------------------------------------------------------
+    // A. LOGIN (Publik dengan Rate Limit IP & Akun + Verifikasi bcrypt)
+    // ------------------------------------------------------------------------
+    if ($action === 'LOGIN') {
+        $loginId = is_array($payload) && isset($payload['id']) ? trim((string)$payload['id']) : '';
+        $loginPass = is_array($payload) && isset($payload['password']) ? (string)$payload['password'] : '';
+        if ($loginId === '' || $loginPass === '') {
+            http_response_code(400);
+            echo json_encode(array('success' => false, 'message' => 'يرجى إدخال الرقم وكلمة المرور.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $clientIp = get_client_ip();
+        $ipBucket = 'login_ip_' . $clientIp;
+        $acctBucket = 'login_acct_' . strtolower($loginId);
+
+        $ipCheck = check_rate_limit($RATE_LIMIT_DIR, $ipBucket, 15, 900);
+        if (!$ipCheck['allowed']) {
+            http_response_code(429);
+            echo json_encode(array(
+                'success' => false,
+                'code' => 'RATE_LIMITED',
+                'retryAfter' => $ipCheck['retryAfter'],
+                'message' => 'تم تجاوز عدد محاولات الدخول المسموح بها. يرجى المحاولة بعد ' . ceil($ipCheck['retryAfter'] / 60) . ' دقيقة.'
+            ), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        $acctCheck = check_rate_limit($RATE_LIMIT_DIR, $acctBucket, 8, 900);
+        if (!$acctCheck['allowed']) {
+            http_response_code(429);
+            echo json_encode(array(
+                'success' => false,
+                'code' => 'RATE_LIMITED',
+                'retryAfter' => $acctCheck['retryAfter'],
+                'message' => 'الحساب مقفل مؤقتاً بسبب محاولات دخول خاطئة متكررة. حاول بعد ' . ceil($acctCheck['retryAfter'] / 60) . ' دقيقة.'
+            ), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $bundle = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
+        if (!$bundle || !isset($bundle['data'])) {
+            http_response_code(502);
+            echo json_encode(array('success' => false, 'message' => 'تعذر الاتصال بخادم البيانات. يرجى المحاولة لاحقاً.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $rawUser = find_raw_user_by_id($bundle['data'], $loginId);
+        if (!$rawUser) {
+            // Segarkan users sekali dari GAS jika akun baru saja ditambahkan
+            fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, 'users');
+            $bundle2 = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
+            if ($bundle2 && isset($bundle2['data'])) {
+                $rawUser = find_raw_user_by_id($bundle2['data'], $loginId);
+            }
+        }
+
+        $passwordMatched = false;
+        if ($rawUser) {
+            $storedPass = isset($rawUser['password']) ? trim((string)$rawUser['password']) : '';
+            if (is_bcrypt_or_argon_hash($storedPass)) {
+                $passwordMatched = password_verify(trim($loginPass), $storedPass);
+            } else {
+                // Akun lama (plaintext) — tetap dicocokkan agar bisa login, lalu DIPAKSA ganti password!
+                $passwordMatched = ($storedPass !== '' && hash_equals($storedPass, trim($loginPass)));
+            }
+        }
+
+        if (!$rawUser || !$passwordMatched) {
+            record_rate_limit_failure($RATE_LIMIT_DIR, $ipBucket, 900);
+            record_rate_limit_failure($RATE_LIMIT_DIR, $acctBucket, 900);
+            http_response_code(401);
+            echo json_encode(array(
+                'success' => false,
+                'message' => 'بيانات الدخول غير صحيحة. يرجى التأكد من الرقم أو كلمة المرور.'
+            ), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $status = strtoupper(trim((string)(isset($rawUser['status']) ? $rawUser['status'] : 'ACTIVE')));
+        if ($status !== 'ACTIVE') {
+            http_response_code(403);
+            echo json_encode(array(
+                'success' => false,
+                'message' => 'هذا الحساب غير نشط حالياً. يرجى مراجعة إدارة الجامعة.'
+            ), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        clear_rate_limit($RATE_LIMIT_DIR, $acctBucket);
+        $token = create_session_token($rawUser, $SESSION_SECRET, $SESSION_TTL_SECONDS);
+        set_session_cookie($token, $SESSION_TTL_SECONDS);
+
+        echo json_encode(array(
+            'success' => true,
+            'user' => sanitize_user_record($rawUser)
+        ), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // ------------------------------------------------------------------------
+    // B. LOGOUT
+    // ------------------------------------------------------------------------
+    if ($action === 'LOGOUT') {
+        clear_session_cookie();
+        echo json_encode(array('success' => true));
+        exit;
+    }
+
+    // ------------------------------------------------------------------------
+    // C. CHANGE_PASSWORD (Diizinkan saat mustChangePassword=true; Hash bcrypt di PHP!)
+    // ------------------------------------------------------------------------
+    if ($action === 'CHANGE_PASSWORD') {
+        $auth = require_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET, true);
+        $actor = $auth['actor'];
+        $targetId = is_array($payload) && isset($payload['id']) ? trim((string)$payload['id']) : $actor['id'];
+        $newPassword = is_array($payload) && isset($payload['newPassword'])
+            ? (string)$payload['newPassword']
+            : (is_array($payload) && isset($payload['password']) ? (string)$payload['password'] : '');
+        $currentPassword = is_array($payload) && isset($payload['currentPassword']) ? (string)$payload['currentPassword'] : '';
+
+        $isSelf = (strtolower($targetId) === strtolower($actor['id']));
+        if (!$isSelf) {
+            // Reset password milik pengguna lain HANYA boleh oleh ADMIN atau ADMIN_PUTRI (sesuai gender)
+            if (!empty($actor['mustChangePassword'])) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'code' => 'PASSWORD_CHANGE_REQUIRED', 'message' => 'Ganti sandi Anda sendiri terlebih dahulu.'));
+                exit;
+            }
+            $targetRaw = find_raw_user_by_id($auth['dataset'], $targetId);
+            if (!$targetRaw) {
+                http_response_code(404);
+                echo json_encode(array('success' => false, 'message' => 'Pengguna tidak ditemukan.'));
+                exit;
+            }
+            $targetSan = sanitize_user_record($targetRaw);
+            $canReset = false;
+            if (role_is_super_admin($actor['role'])) {
+                $canReset = true;
+            } elseif (role_is_admin_putri($actor['role'])) {
+                $canReset = ($targetSan['role'] === 'STUDENT' && $targetSan['gender'] === 'FEMALE');
+            }
+            if (!$canReset) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Tidak memiliki izin mereset sandi pengguna ini.'));
+                exit;
+            }
+            $cleanNew = trim($newPassword);
+            if (mb_strlen($cleanNew, 'UTF-8') < 8) {
+                http_response_code(400);
+                echo json_encode(array('success' => false, 'message' => 'كلمة المرور المؤقتة يجب أن تكون 8 خانات على الأقل.'), JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            $hashed = password_hash($cleanNew, PASSWORD_DEFAULT);
+            $gasPayload = array(
+                'apiSecret' => $API_SECRET,
+                '_actor' => $actor,
+                'action' => 'CHANGE_PASSWORD',
+                'payload' => array(
+                    'id' => $targetSan['id'],
+                    'password' => $hashed,
+                    'mustChangePassword' => true
+                )
             );
-            @file_put_contents($CACHE_FILE, json_encode($wrapper, JSON_UNESCAPED_UNICODE), LOCK_EX);
+            $gasResRaw = request_gas($GAS_URL, 'POST', json_encode($gasPayload, JSON_UNESCAPED_UNICODE), 30);
+            $gasRes = @json_decode((string)$gasResRaw, true);
+            if (!is_array($gasRes) || empty($gasRes['success'])) {
+                http_response_code(502);
+                echo json_encode(array('success' => false, 'message' => 'Gagal menyimpan password baru ke Google Sheets.'));
+                exit;
+            }
+            fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, 'users');
+            echo json_encode(array('success' => true));
+            exit;
+        }
+
+        // Self password change: wajib verifikasi currentPassword jika dikirim ATAU jika bukan forced reset (dan untuk forced reset tetap cek jika dikirim)
+        $storedPass = isset($auth['rawUser']['password']) ? trim((string)$auth['rawUser']['password']) : '';
+        if (empty($actor['mustChangePassword']) || $currentPassword !== '') {
+            $currOk = is_bcrypt_or_argon_hash($storedPass)
+                ? password_verify(trim($currentPassword), $storedPass)
+                : ($storedPass !== '' && hash_equals($storedPass, trim($currentPassword)));
+            if (!$currOk) {
+                http_response_code(400);
+                echo json_encode(array('success' => false, 'message' => 'كلمة المرور الحالية غير صحيحة.'), JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        }
+
+        $policyErr = validate_strong_password($newPassword, $actor['id'], $currentPassword !== '' ? $currentPassword : null);
+        if ($policyErr !== null) {
+            http_response_code(400);
+            echo json_encode(array('success' => false, 'message' => $policyErr), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // Pastikan sandi baru tidak sama dengan sandi lama (termasuk saat forced reset tanpa input currentPassword)
+        $sameAsOld = is_bcrypt_or_argon_hash($storedPass)
+            ? password_verify(trim($newPassword), $storedPass)
+            : ($storedPass !== '' && hash_equals($storedPass, trim($newPassword)));
+        if ($sameAsOld) {
+            http_response_code(400);
+            echo json_encode(array('success' => false, 'message' => 'يجب اختيار كلمة مرور جديدة تختلف عن كلمة المرور السابقة.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $hashed = password_hash(trim($newPassword), PASSWORD_DEFAULT);
+        $gasPayload = array(
+            'apiSecret' => $API_SECRET,
+            '_actor' => $actor,
+            'action' => 'CHANGE_PASSWORD',
+            'payload' => array(
+                'id' => $actor['id'],
+                'password' => $hashed,
+                'mustChangePassword' => false
+            )
+        );
+        $gasResRaw = request_gas($GAS_URL, 'POST', json_encode($gasPayload, JSON_UNESCAPED_UNICODE), 30);
+        $gasRes = @json_decode((string)$gasResRaw, true);
+        if (!is_array($gasRes) || empty($gasRes['success'])) {
+            http_response_code(502);
+            echo json_encode(array('success' => false, 'message' => 'فشل حفظ كلمة المرور الجديدة على الخادم.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, 'users');
+        $updatedRawUser = $auth['rawUser'];
+        $updatedRawUser['password'] = $hashed;
+        $updatedRawUser['must_change_password'] = 'FALSE';
+        $newToken = create_session_token($updatedRawUser, $SESSION_SECRET, $SESSION_TTL_SECONDS);
+        set_session_cookie($newToken, $SESSION_TTL_SECONDS);
+
+        echo json_encode(array(
+            'success' => true,
+            'user' => sanitize_user_record($updatedRawUser)
+        ), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // ------------------------------------------------------------------------
+    // D. MUTASI DATA TERPROTEKSI (Wajib Login + Bebas mustChangePassword + RBAC)
+    // ------------------------------------------------------------------------
+    $auth = require_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET, false);
+    $actor = $auth['actor'];
+    $dataset = $auth['dataset'];
+    $role = $actor['role'];
+
+    if ($role === 'STUDENT') {
+        http_response_code(403);
+        echo json_encode(array('success' => false, 'message' => 'Mahasiswa tidak memiliki hak ubah data.'), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    // Helper cepat peta class & class_subject
+    $classMap = array();
+    foreach ($dataset['classes'] as $c) {
+        $classMap[trim((string)$c['id'])] = $c;
+    }
+    $csMap = array();
+    foreach ($dataset['class_subjects'] as $cs) {
+        $csMap[trim((string)$cs['id'])] = $cs;
+    }
+
+    $isCsOwnedByLecturer = function($csId) use ($csMap, $actor) {
+        $id = trim((string)$csId);
+        return isset($csMap[$id]) && strtolower(trim((string)$csMap[$id]['lecturerId'])) === strtolower($actor['id']);
+    };
+    $getCsGender = function($csId) use ($csMap, $classMap) {
+        $id = trim((string)$csId);
+        if (!isset($csMap[$id])) return '';
+        $cid = trim((string)$csMap[$id]['classId']);
+        if (!isset($classMap[$cid])) return '';
+        return strtoupper(trim((string)$classMap[$cid]['gender'])) === 'FEMALE' ? 'FEMALE' : 'MALE';
+    };
+
+    $entityToRefresh = null;
+
+    switch ($action) {
+        case 'SAVE_GRADES':
+            if (!is_array($payload)) {
+                http_response_code(400);
+                echo json_encode(array('success' => false, 'message' => 'Payload nilai tidak valid.'));
+                exit;
+            }
+            if (role_is_admin_soal_putra($role) || role_is_admin_soal_putri($role)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Admin soal tidak diizinkan mengubah nilai.'));
+                exit;
+            }
+            foreach ($payload as $g) {
+                $csId = isset($g['classSubjectId']) ? trim((string)$g['classSubjectId']) : '';
+                if ($role === 'LECTURER' && !$isCsOwnedByLecturer($csId)) {
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengisi nilai mata kuliah yang Anda ampu.'));
+                    exit;
+                }
+                if (role_is_admin_putri($role) && $getCsGender($csId) !== 'FEMALE') {
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'Admin Putri hanya boleh mengelola nilai kelas Putri.'));
+                    exit;
+                }
+            }
+            $entityToRefresh = 'grades';
+            break;
+
+        case 'UPDATE_STATUS':
+        case 'BULK_UPDATE_STATUS':
+            if (!role_is_any_grade_admin($role)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang dapat mengubah status nilai.'));
+                exit;
+            }
+            if (role_is_admin_putri($role)) {
+                $ids = $action === 'UPDATE_STATUS'
+                    ? array(isset($payload['id']) ? trim((string)$payload['id']) : '')
+                    : (isset($payload['ids']) && is_array($payload['ids']) ? $payload['ids'] : array());
+                foreach ($ids as $csId) {
+                    if ($getCsGender($csId) !== 'FEMALE') {
+                        http_response_code(403);
+                        echo json_encode(array('success' => false, 'message' => 'Admin Putri hanya boleh mengubah status kelas Putri.'));
+                        exit;
+                    }
+                }
+            }
+            $entityToRefresh = 'class_subjects';
+            break;
+
+        case 'UPDATE_YEAR_STATUS':
+        case 'UPDATE_MASTER_SUBJECT':
+        case 'SAVE_REMIDI_SETTINGS':
+        case 'SYNC_RECAP_SHEET':
+            if (!role_is_any_grade_admin($role)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang memiliki akses ini.'));
+                exit;
+            }
+            if ($action === 'UPDATE_YEAR_STATUS') $entityToRefresh = 'academic_years';
+            if ($action === 'UPDATE_MASTER_SUBJECT') $entityToRefresh = 'master_subjects';
+            if ($action === 'SAVE_REMIDI_SETTINGS') $entityToRefresh = 'remidi_settings';
+            break;
+
+        case 'SAVE_ADMIN_WHATSAPP':
+            if (!role_is_super_admin($role) && !role_is_admin_putri($role)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang dapat mengubah nomor WhatsApp.'));
+                exit;
+            }
+            $entityToRefresh = 'admin_whatsapp';
+            break;
+
+        case 'UPDATE_USER':
+            if (!role_is_any_grade_admin($role)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang dapat mengubah data pengguna.'));
+                exit;
+            }
+            $targetRaw = find_raw_user_by_id($dataset, isset($payload['id']) ? $payload['id'] : '');
+            if ($targetRaw && role_is_admin_putri($role)) {
+                $tSan = sanitize_user_record($targetRaw);
+                $newRole = isset($payload['role']) ? strtoupper(trim((string)$payload['role'])) : $tSan['role'];
+                if ($tSan['role'] === 'ADMIN' || $newRole === 'ADMIN' || ($tSan['role'] === 'STUDENT' && $tSan['gender'] !== 'FEMALE')) {
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'Admin Putri tidak diizinkan mengubah akun ini.'));
+                    exit;
+                }
+            }
+            $entityToRefresh = 'users';
+            break;
+
+        case 'BULK_CREATE_USERS':
+            if (!role_is_any_grade_admin($role) || !is_array($payload)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Akses ditolak.'));
+                exit;
+            }
+            // Hash semua password awal di PHP & tandai must_change_password = TRUE
+            $hashedUsers = array();
+            foreach ($payload as $u) {
+                $uRole = strtoupper(trim((string)(isset($u['role']) ? $u['role'] : 'STUDENT')));
+                $uGender = strtoupper(trim((string)(isset($u['gender']) ? $u['gender'] : 'MALE')));
+                if (role_is_admin_putri($role) && ($uRole === 'ADMIN' || ($uRole === 'STUDENT' && $uGender !== 'FEMALE'))) {
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'Admin Putri tidak diizinkan membuat akun di luar wewenangnya.'));
+                    exit;
+                }
+                $rawInitPass = isset($u['password']) && trim((string)$u['password']) !== ''
+                    ? trim((string)$u['password'])
+                    : trim((string)(isset($u['id']) ? $u['id'] : '123456'));
+                $u['password'] = is_bcrypt_or_argon_hash($rawInitPass) ? $rawInitPass : password_hash($rawInitPass, PASSWORD_DEFAULT);
+                $u['must_change_password'] = 'TRUE';
+                $hashedUsers[] = $u;
+            }
+            $payload = $hashedUsers;
+            $entityToRefresh = 'users';
+            break;
+
+        case 'CREATE_GENERIC':
+        case 'DELETE_GENERIC':
+            if (!role_is_any_grade_admin($role) || !is_array($payload) || empty($payload['sheet'])) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang dapat melakukan aksi ini.'));
+                exit;
+            }
+            $allowedSheets = array('users', 'academic_years', 'master_subjects', 'classes', 'class_subjects', 'student_enrollments', 'grade_edit_requests');
+            $sheetName = trim((string)$payload['sheet']);
+            if (!in_array($sheetName, $allowedSheets, true)) {
+                http_response_code(400);
+                echo json_encode(array('success' => false, 'message' => 'Sheet target tidak diizinkan.'));
+                exit;
+            }
+            if ($action === 'CREATE_GENERIC' && $sheetName === 'users' && isset($payload['data']) && is_array($payload['data'])) {
+                $sanRows = array();
+                foreach ($payload['data'] as $u) {
+                    $uRole = strtoupper(trim((string)(isset($u['role']) ? $u['role'] : 'STUDENT')));
+                    $uGender = strtoupper(trim((string)(isset($u['gender']) ? $u['gender'] : 'MALE')));
+                    if (role_is_admin_putri($role) && ($uRole === 'ADMIN' || ($uRole === 'STUDENT' && $uGender !== 'FEMALE'))) {
+                        http_response_code(403);
+                        echo json_encode(array('success' => false, 'message' => 'Admin Putri tidak diizinkan menambah akun ini.'));
+                        exit;
+                    }
+                    $rawInitPass = isset($u['password']) && trim((string)$u['password']) !== ''
+                        ? trim((string)$u['password'])
+                        : trim((string)(isset($u['id']) ? $u['id'] : '123456'));
+                    $u['password'] = is_bcrypt_or_argon_hash($rawInitPass) ? $rawInitPass : password_hash($rawInitPass, PASSWORD_DEFAULT);
+                    $u['must_change_password'] = 'TRUE';
+                    $sanRows[] = $u;
+                }
+                $payload['data'] = $sanRows;
+            }
+            if ($action === 'DELETE_GENERIC' && $sheetName === 'users' && role_is_admin_putri($role)) {
+                $targetRaw = find_raw_user_by_id($dataset, isset($payload['id']) ? $payload['id'] : '');
+                if ($targetRaw) {
+                    $tSan = sanitize_user_record($targetRaw);
+                    if ($tSan['role'] === 'ADMIN' || ($tSan['role'] === 'STUDENT' && $tSan['gender'] !== 'FEMALE')) {
+                        http_response_code(403);
+                        echo json_encode(array('success' => false, 'message' => 'Admin Putri tidak diizinkan menghapus akun ini.'));
+                        exit;
+                    }
+                }
+            }
+            $entityToRefresh = $sheetName;
+            break;
+
+        case 'SUBMIT_EDIT_REQUEST':
+            if ($role !== 'LECTURER' && !role_is_any_grade_admin($role)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Akses ditolak.'));
+                exit;
+            }
+            $csId = is_array($payload) && isset($payload['classSubjectId']) ? trim((string)$payload['classSubjectId']) : '';
+            if ($role === 'LECTURER') {
+                if (!$isCsOwnedByLecturer($csId)) {
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengajukan izin edit untuk mata kuliah Anda.'));
+                    exit;
+                }
+                $payload['lecturerId'] = $actor['id'];
+                $payload['status'] = 'PENDING';
+            }
+            $entityToRefresh = 'grade_edit_requests';
+            break;
+
+        case 'RESPOND_EDIT_REQUEST':
+            if (!role_is_any_grade_admin($role)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang dapat menyetujui permohonan edit.'));
+                exit;
+            }
+            $entityToRefresh = 'grade_edit_requests';
+            break;
+
+        case 'SAVE_REMIDI_RECORDS':
+            if (!is_array($payload)) {
+                http_response_code(400);
+                echo json_encode(array('success' => false, 'message' => 'Payload tidak valid.'));
+                exit;
+            }
+            // Peta record eksisting untuk penegakan kunci soal di server
+            $existingRemidiMap = array();
+            $examSettingsByYear = array();
+            foreach ($dataset['remidi_records'] as $er) {
+                $erId = trim((string)(isset($er['id']) ? $er['id'] : ''));
+                if ($erId !== '') {
+                    $existingRemidiMap[$erId] = $er;
+                    if (strpos($erId, 'EXAMSETTINGS_') === 0 && !empty($er['notes'])) {
+                        $parsedSet = @json_decode((string)$er['notes'], true);
+                        if (is_array($parsedSet) && !empty($parsedSet['academicYearId'])) {
+                            $examSettingsByYear[trim((string)$parsedSet['academicYearId'])] = $parsedSet;
+                        }
+                    }
+                }
+            }
+            $sanitizedRecords = array();
+            foreach ($payload as $rec) {
+                $rid = trim((string)(isset($rec['id']) ? $rec['id'] : ''));
+                if ($rid === '' || $rid === 'ADMIN_WA_SETTINGS_GLOBAL') {
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'ID record tidak diizinkan.'));
+                    exit;
+                }
+                if (strpos($rid, 'EXAMSETTINGS_') === 0) {
+                    if (!role_is_any_exam_admin($role) && !role_is_admin_putri($role)) {
+                        http_response_code(403);
+                        echo json_encode(array('success' => false, 'message' => 'Hanya Admin / Admin Soal yang dapat mengubah pengaturan periode ujian.'));
+                        exit;
+                    }
+                    $sanitizedRecords[] = $rec;
+                    continue;
+                }
+                if (strpos($rid, 'EXAMPAPER_') === 0) {
+                    $csId = trim((string)(isset($rec['classSubjectId']) ? $rec['classSubjectId'] : ''));
+                    $csGender = $getCsGender($csId);
+                    if (role_is_super_admin($role)) {
+                        $sanitizedRecords[] = $rec;
+                        continue;
+                    }
+                    if (role_is_admin_soal_putra($role)) {
+                        if ($csGender !== 'MALE') {
+                            http_response_code(403);
+                            echo json_encode(array('success' => false, 'message' => 'Admin Soal Putra hanya mengelola soal kelas Putra.'));
+                            exit;
+                        }
+                        $sanitizedRecords[] = $rec;
+                        continue;
+                    }
+                    if (role_is_admin_soal_putri($role) || role_is_admin_putri($role)) {
+                        if ($csGender !== 'FEMALE') {
+                            http_response_code(403);
+                            echo json_encode(array('success' => false, 'message' => 'Admin Putri / Admin Soal Putri hanya mengelola soal kelas Putri.'));
+                            exit;
+                        }
+                        $sanitizedRecords[] = $rec;
+                        continue;
+                    }
+                    if ($role === 'LECTURER') {
+                        if (!$isCsOwnedByLecturer($csId)) {
+                            http_response_code(403);
+                            echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengelola soal mata kuliah yang Anda ampu.'));
+                            exit;
+                        }
+                        $incomingPaper = @json_decode((string)(isset($rec['notes']) ? $rec['notes'] : ''), true);
+                        if (!is_array($incomingPaper)) {
+                            http_response_code(400);
+                            echo json_encode(array('success' => false, 'message' => 'Format data soal tidak valid.'));
+                            exit;
+                        }
+                        $existingRow = isset($existingRemidiMap[$rid]) ? $existingRemidiMap[$rid] : null;
+                        $existingPaper = ($existingRow && !empty($existingRow['notes'])) ? @json_decode((string)$existingRow['notes'], true) : null;
+                        $existingStatus = is_array($existingPaper) && isset($existingPaper['status']) ? strtoupper((string)$existingPaper['status']) : 'DRAFT';
+                        $incomingStatus = isset($incomingPaper['status']) ? strtoupper((string)$incomingPaper['status']) : 'DRAFT';
+
+                        // Dosen TIDAK boleh menyetujui sendiri soalnya atau menandai sudah dicetak
+                        if ($incomingStatus === 'APPROVED' && $existingStatus !== 'APPROVED') {
+                            http_response_code(403);
+                            echo json_encode(array('success' => false, 'message' => 'Dosen tidak dapat menyetujui naskah soal sendiri.'));
+                            exit;
+                        }
+                        if (!empty($incomingPaper['isPrintedInEnvelope']) && empty($existingPaper['isPrintedInEnvelope'])) {
+                            http_response_code(403);
+                            echo json_encode(array('success' => false, 'message' => 'Hanya Admin Soal yang dapat menandai status cetak amplop.'));
+                            exit;
+                        }
+
+                        // Penegakan kunci soal di server: jika sudah final (SUBMITTED/RESUBMITTED/APPROVED),
+                        // dosen HANYA boleh mengirim permintaan buka kunci (editRequestStatus=PENDING) tanpa mengubah isi soal!
+                        $isLockedForLecturer = in_array($existingStatus, array('SUBMITTED', 'RESUBMITTED', 'APPROVED'), true);
+                        if ($isLockedForLecturer) {
+                            $reqStatus = isset($incomingPaper['editRequestStatus']) ? strtoupper((string)$incomingPaper['editRequestStatus']) : '';
+                            if ($reqStatus !== 'PENDING') {
+                                http_response_code(403);
+                                echo json_encode(array(
+                                    'success' => false,
+                                    'message' => 'الأسئلة مقفلة بعد الإرسال النهائي. يرجى تقديم طلب فتح التعديل إلى مسؤول الأسئلة أولاً.'
+                                ), JSON_UNESCAPED_UNICODE);
+                                exit;
+                            }
+                            // Pertahankan konten soal asli di server agar tidak bisa disusupi saat mengajukan unlock
+                            $lockedClone = $existingPaper;
+                            $lockedClone['editRequestStatus'] = 'PENDING';
+                            $lockedClone['editRequestReason'] = isset($incomingPaper['editRequestReason']) ? trim((string)$incomingPaper['editRequestReason']) : '';
+                            $lockedClone['editRequestAt'] = date('c');
+                            $lockedClone['editRequestBy'] = $actor['name'];
+                            $lockedClone['updatedAt'] = date('c');
+                            $rec['notes'] = json_encode($lockedClone, JSON_UNESCAPED_UNICODE);
+                        } else {
+                            // Cek apakah periode pengumpulan soal sedang dibuka (kecuali status REVISION yang memang diminta revisi)
+                            $yearId = trim((string)(isset($incomingPaper['academicYearId']) ? $incomingPaper['academicYearId'] : ''));
+                            $period = strtoupper(trim((string)(isset($incomingPaper['period']) ? $incomingPaper['period'] : 'UAS_SEM1')));
+                            if ($existingStatus !== 'REVISION' && isset($examSettingsByYear[$yearId])) {
+                                $ys = $examSettingsByYear[$yearId];
+                                $periodOpen = true;
+                                if ($period === 'UAS_SEM1' && array_key_exists('isUasSem1Open', $ys)) $periodOpen = !empty($ys['isUasSem1Open']);
+                                if ($period === 'UAS_SEM2' && array_key_exists('isUasSem2Open', $ys)) $periodOpen = !empty($ys['isUasSem2Open']);
+                                if ($period === 'REMIDI_SEM1' && array_key_exists('isRemidiSem1Open', $ys)) $periodOpen = !empty($ys['isRemidiSem1Open']);
+                                if ($period === 'REMIDI_SEM2' && array_key_exists('isRemidiSem2Open', $ys)) $periodOpen = !empty($ys['isRemidiSem2Open']);
+                                if (!$periodOpen) {
+                                    http_response_code(403);
+                                    echo json_encode(array(
+                                        'success' => false,
+                                        'message' => 'فترة رفع الأسئلة لهذا الاختبار مغلقة حالياً من قبل الإدارة.'
+                                    ), JSON_UNESCAPED_UNICODE);
+                                    exit;
+                                }
+                            }
+                            // Pastikan dosen tidak bisa memalsukan persetujuan unlock
+                            if (isset($incomingPaper['editRequestStatus']) && in_array(strtoupper((string)$incomingPaper['editRequestStatus']), array('APPROVED', 'REJECTED'), true)) {
+                                if (!is_array($existingPaper) || (isset($existingPaper['editRequestStatus']) ? $existingPaper['editRequestStatus'] : '') !== $incomingPaper['editRequestStatus']) {
+                                    $incomingPaper['editRequestStatus'] = is_array($existingPaper) && isset($existingPaper['editRequestStatus']) ? $existingPaper['editRequestStatus'] : null;
+                                    $rec['notes'] = json_encode($incomingPaper, JSON_UNESCAPED_UNICODE);
+                                }
+                            }
+                        }
+                        $sanitizedRecords[] = $rec;
+                        continue;
+                    }
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'Akses ditolak.'));
+                    exit;
+                }
+
+                // Record Remidi reguler (REM_*)
+                $csId = trim((string)(isset($rec['classSubjectId']) ? $rec['classSubjectId'] : ''));
+                if (role_is_super_admin($role)) {
+                    $sanitizedRecords[] = $rec;
+                } elseif (role_is_admin_putri($role) && $getCsGender($csId) === 'FEMALE') {
+                    $sanitizedRecords[] = $rec;
+                } elseif ($role === 'LECTURER' && $isCsOwnedByLecturer($csId)) {
+                    $sanitizedRecords[] = $rec;
+                } else {
+                    http_response_code(403);
+                    echo json_encode(array('success' => false, 'message' => 'Anda tidak memiliki izin mengubah data remidi ini.'));
+                    exit;
+                }
+            }
+            $payload = $sanitizedRecords;
+            $entityToRefresh = 'remidi_records';
+            break;
+
+        case 'SYNC_EXAM_SHEETS':
+            if (!role_is_any_exam_admin($role) && !role_is_admin_putri($role) && $role !== 'LECTURER') {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Akses ditolak.'));
+                exit;
+            }
+            break;
+
+        default:
+            http_response_code(400);
+            echo json_encode(array('success' => false, 'message' => 'Aksi tidak dikenali: ' . $action));
+            exit;
+    }
+
+    // Kirim ke GAS dengan API_SECRET & _actor terverifikasi (tanpa _cacheSnapshot!)
+    $forwardEnvelope = array(
+        'apiSecret' => $API_SECRET,
+        '_actor' => $actor,
+        'action' => $action,
+        'payload' => $payload,
+    );
+    $rawResponse = request_gas($GAS_URL, 'POST', json_encode($forwardEnvelope, JSON_UNESCAPED_UNICODE), 30);
+
+    if ($rawResponse === null) {
+        http_response_code(502);
+        echo json_encode(array('success' => false, 'message' => 'Gagal meneruskan penyimpanan ke Google Spreadsheet.'), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $parsedResp = @json_decode($rawResponse, true);
+    if (is_array($parsedResp) && !empty($parsedResp['success'])) {
+        // Segarkan entitas terkait dari GAS resmi agar cache privat tetap konsisten & aman dari cache poisoning
+        if ($entityToRefresh !== null) {
+            fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, $entityToRefresh);
+        } else {
+            mark_cache_stale($CACHE_FILE);
         }
     }
 
-    if ($rawResponse !== null) {
-        echo $rawResponse;
-    } else {
-        http_response_code(502);
-        echo json_encode(array('success' => false, 'message' => 'Gagal meneruskan penyimpanan ke Google Spreadsheet.'));
-    }
+    echo $rawResponse;
     exit;
 }
+
+http_response_code(405);
+echo json_encode(array('success' => false, 'message' => 'Method tidak diizinkan.'));

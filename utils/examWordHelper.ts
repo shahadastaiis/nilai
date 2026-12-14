@@ -1,6 +1,10 @@
-import JSZip from 'jszip';
 import { ExamPaperRecord, ExamQuestionItem, ExamPoetryVerse } from '../types';
-import { DEFAULT_EXAM_INSTRUCTION, getExamPeriodArabicLabel } from '../services/mockData';
+import { DEFAULT_EXAM_INSTRUCTION, getExamPeriodArabicLabel } from '../services/dataService';
+
+const loadJSZip = async () => {
+  const mod = await import('jszip');
+  return (mod.default || mod) as typeof import('jszip');
+};
 
 // ============================================================================
 // 1. GENERATOR TEMPLATE WORD (.DOCX) RESMI (100% ARABIC, RINGKAS, NATIVE RTL)
@@ -143,6 +147,7 @@ export const downloadExamWordTemplate = async (
   paper: ExamPaperRecord,
   yearName: string
 ): Promise<void> => {
+  const JSZip = await loadJSZip();
   const zip = new JSZip();
   const periodInfo = getExamPeriodArabicLabel(paper.period);
   const genderLabel = paper.classGender === 'FEMALE' ? 'بنات' : 'بنين';
@@ -641,10 +646,11 @@ const isGuideOrCommentLine = (trimmed: string): boolean => {
 export const parseExamQuestionsFromWordFile = async (
   file: File
 ): Promise<ParsedExamWordResult> => {
-  let rawParagraphs: string[] = [];
+  let rawParagraphs: string[];
 
   const fileNameLower = file.name.toLowerCase();
   if (fileNameLower.endsWith('.docx')) {
+    const JSZip = await loadJSZip();
     const arrayBuffer = await file.arrayBuffer();
     const zip = await JSZip.loadAsync(arrayBuffer);
     const docFile = zip.file('word/document.xml');

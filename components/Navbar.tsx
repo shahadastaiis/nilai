@@ -1,6 +1,6 @@
-
 import React from 'react';
 import { User, Role } from '../types';
+import { getRoleArabicLabel } from '../services/roleHelpers';
 
 interface NavbarProps {
   user: User | null;
@@ -10,17 +10,7 @@ interface NavbarProps {
 }
 
 const Navbar: React.FC<NavbarProps> = ({ user, onLogout, onChangePassword, logoUrl }) => {
-  const getRoleName = (role: Role) => {
-    switch(role) {
-      case Role.LECTURER: return 'عضو هيئة التدريس';
-      case Role.STUDENT: return 'طالب';
-      case Role.ADMIN: return 'مدير النظام';
-      case Role.ADMIN_PUTRI: return 'مديرة قسم البنات';
-      case Role.ADMIN_SOAL: return 'إدارة الأسئلة والاختبارات (قسم البنين)';
-      case Role.ADMIN_SOAL_PUTRI: return 'إدارة الأسئلة والاختبارات (قسم البنات)';
-      default: return '';
-    }
-  };
+  const getRoleName = (role: Role) => getRoleArabicLabel(role);
 
   return (
     <nav className="bg-[#064E3B] text-white shadow-xl sticky top-0 z-50">

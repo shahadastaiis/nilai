@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { User, Role, NavItem } from './types';
 import Login from './components/Login';
 import LecturerDashboard from './components/LecturerDashboard';
@@ -6,28 +6,24 @@ import StudentDashboard from './components/StudentDashboard';
 import AdminDashboard from './components/AdminDashboard';
 import Layout from './components/Layout';
 import ChangePasswordModal from './components/ChangePasswordModal';
-import { 
-  DEFAULT_LOGO_URL, 
-  changePassword, 
-  fetchInitialData, 
-  startRealtimeSync, 
-  stopRealtimeSync,
-  setSyncUserRole,
-  hasWarmLocalSnapshot,
+import {
+  DEFAULT_LOGO_URL,
+  changePassword,
+  checkSession,
+  fetchInitialData,
   getLatestUserById,
-  subscribeToData
-} from './services/mockData';
+  getRoleArabicLabel,
+  isAnyAdmin,
+  isExamOnlyAdmin,
+  logout,
+  setAuthFailureHandler,
+  setSyncUserRole,
+  startRealtimeSync,
+  stopRealtimeSync,
+  subscribeToData,
+  validateStrongPassword
+} from './services/dataService';
 import { showSuccess, showError } from './utils/swal';
-
-const ACTIVE_USER_SESSION_KEY = 'STAI_SIAKAD_ACTIVE_USER_V1';
-
-const isDefaultFirstLoginPassword = (u: User | null): boolean => {
-  if (!u) return false;
-  if (u.role !== Role.LECTURER && u.role !== Role.STUDENT) return false;
-  const cleanId = String(u.id || '').trim().toLowerCase();
-  const cleanPass = String(u.password || '').trim().toLowerCase();
-  return !cleanPass || cleanPass === cleanId || cleanPass === '123456';
-};
 
 const FirstLoginPasswordGate: React.FC<{
   user: User;
@@ -42,21 +38,16 @@ const FirstLoginPasswordGate: React.FC<{
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const roleLabel = user.role === Role.LECTURER ? 'عضو هيئة التدريس' : 'طالب';
-  const idLabel = user.role === Role.LECTURER ? 'الرقم الوظيفي' : 'الرقم الأكاديمي';
+  const roleLabel = getRoleArabicLabel(user.role);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedNew = newPassword.trim();
     const trimmedConfirm = confirmPassword.trim();
-    const cleanId = String(user.id || '').trim().toLowerCase();
 
-    if (trimmedNew.length < 4) {
-      setError('كلمة المرور قصيرة جداً، يرجى إدخال 4 أحرف أو أرقام على الأقل.');
-      return;
-    }
-    if (trimmedNew.toLowerCase() === cleanId || trimmedNew === '123456') {
-      setError(`لا يمكن استخدام ${idLabel} أو كلمة المرور الافتراضية ككلمة مرور جديدة. يرجى اختيار كلمة مرور جديدة خاصة بك.`);
+    const validationError = validateStrongPassword(trimmedNew, user.id);
+    if (validationError) {
+      setError(validationError);
       return;
     }
     if (trimmedNew !== trimmedConfirm) {
@@ -68,8 +59,8 @@ const FirstLoginPasswordGate: React.FC<{
     setError('');
     try {
       await onSavePassword(trimmedNew);
-    } catch (err) {
-      setError('حدث خطأ أثناء حفظ كلمة المرور الجديدة، يرجى المحاولة مرة أخرى.');
+    } catch (err: any) {
+      setError(err?.message || 'حدث خطأ أثناء حفظ كلمة المرور الجديدة، يرجى المحاولة مرة أخرى.');
     } finally {
       setLoading(false);
     }
@@ -103,15 +94,15 @@ const FirstLoginPasswordGate: React.FC<{
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 sm:p-7 space-y-5">
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-1">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-1.5">
             <div className="flex items-center gap-2 text-amber-900 font-extrabold text-xs sm:text-sm">
               <svg className="w-4 h-4 text-amber-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
               </svg>
-              <span>تغيير كلمة المرور عند الدخول لأول مرة (إلزامي)</span>
+              <span>تحديث كلمة المرور الأمني (إلزامي لجميع الحسابات)</span>
             </div>
             <p className="text-[11px] sm:text-xs font-bold text-amber-800 leading-relaxed">
-              حفاظاً على أمان حسابك وسرية بياناتك الأكاديمية، يجب عليك تغيير كلمة المرور الافتراضية إلى كلمة مرور جديدة خاصة بك قبل الدخول إلى صفحتك.
+              حفاظاً على أمان حسابك وسرية البيانات الأكاديمية، يجب تعيين كلمة مرور جديدة قوية (8 خانات على الأقل وتجمع بين الحروف والأرقام) قبل الدخول إلى النظام.
             </p>
           </div>
 
@@ -132,8 +123,9 @@ const FirstLoginPasswordGate: React.FC<{
                   value={newPassword}
                   onChange={e => setNewPassword(e.target.value)}
                   className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-bold text-sm focus:border-[#064E3B] focus:bg-white focus:ring-2 focus:ring-emerald-500/15 transition-all outline-none text-left font-mono"
-                  placeholder="أدخل كلمة المرور الجديدة"
+                  placeholder="مثال: Stai2026!"
                   dir="ltr"
+                  minLength={8}
                   required
                 />
                 <button
@@ -148,6 +140,9 @@ const FirstLoginPasswordGate: React.FC<{
                   </svg>
                 </button>
               </div>
+              <p className="text-[11px] text-slate-500 font-bold">
+                الحد الأدنى 8 خانات، تحتوي على حروف وأرقام معاً، ومختلفة عن رقمك الأكاديمي أو الوظيفي.
+              </p>
             </div>
 
             <div className="space-y-1.5">
@@ -162,6 +157,7 @@ const FirstLoginPasswordGate: React.FC<{
                   className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-bold text-sm focus:border-[#064E3B] focus:bg-white focus:ring-2 focus:ring-emerald-500/15 transition-all outline-none text-left font-mono"
                   placeholder="أعد كتابة كلمة المرور الجديدة"
                   dir="ltr"
+                  minLength={8}
                   required
                 />
                 <button
@@ -196,128 +192,106 @@ const FirstLoginPasswordGate: React.FC<{
   );
 };
 
-const isExamAdminUser = (u: Partial<User> | null | undefined): boolean => {
-  if (!u) return false;
-  if (u.role === Role.ADMIN_SOAL || u.role === Role.ADMIN_SOAL_PUTRI) return true;
-  const cleanId = String(u.id || '').trim().toLowerCase();
-  return cleanId.includes('adminsoal') || cleanId.includes('admin_soal');
-};
-
-const isFemaleExamAdminUser = (u: Partial<User> | null | undefined): boolean => {
-  if (!u) return false;
-  if (u.role === Role.ADMIN_SOAL_PUTRI) return true;
-  const cleanId = String(u.id || '').trim().toLowerCase();
-  const cleanName = String(u.name || '').trim().toLowerCase();
-  return (
-    u.gender === 'FEMALE' ||
-    cleanId.includes('putri') ||
-    cleanId.includes('banat') ||
-    cleanName.includes('putri') ||
-    cleanName.includes('banat') ||
-    cleanName.includes('بنات')
-  );
-};
-
-const getSavedSessionUser = (): User | null => {
-  try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return null;
-    const raw = window.sessionStorage.getItem(ACTIVE_USER_SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && parsed.id && parsed.role) {
-      if (isExamAdminUser(parsed)) {
-        const isFem = isFemaleExamAdminUser(parsed);
-        parsed.role = isFem ? Role.ADMIN_SOAL_PUTRI : Role.ADMIN_SOAL;
-        parsed.gender = isFem ? 'FEMALE' : 'MALE';
-      }
-      return parsed as User;
-    }
-  } catch (e) {
-    // Ignore storage error
-  }
-  return null;
-};
-
 const App: React.FC = () => {
-  const [user, setUser] = useState<User | null>(() => {
-    const saved = getSavedSessionUser();
-    if (saved) {
-      setSyncUserRole(saved.role);
-    }
-    return saved;
-  });
+  const [user, setUser] = useState<User | null>(null);
   const [logoUrl, setLogoUrl] = useState<string>(DEFAULT_LOGO_URL);
   const [isPasswordModalOpen, setPasswordModalOpen] = useState(false);
-  
-  // App States:
-  // Jika belum login (!user) atau sudah punya snapshot lokal hangat (hasWarmLocalSnapshot),
-  // tampilkan halaman seketika dalam 0.00 detik tanpa layar loading hijau!
-  const [isInitializing, setIsInitializing] = useState<boolean>(() => {
-    const saved = getSavedSessionUser();
-    if (!saved) return false;
-    return !hasWarmLocalSnapshot();
-  });
+  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
+  const [isLoadingData, setIsLoadingData] = useState<boolean>(false);
   const [connectionError, setConnectionError] = useState(false);
+  const [activeAdminMenu, setActiveAdminMenu] = useState<string>('students');
 
-  // Admin Nav State
-  const [activeAdminMenu, setActiveAdminMenu] = useState<string>(() => {
-    const saved = getSavedSessionUser();
-    if (isExamAdminUser(saved)) {
-      return 'questions';
-    }
-    return 'students';
-  });
-
-  // Initialize Data
-  const initializeApp = async () => {
+  const loadAuthorizedData = useCallback(async (activeUser: User) => {
     setConnectionError(false);
-    
+    if (activeUser.mustChangePassword) {
+      setIsLoadingData(false);
+      return;
+    }
+    setIsLoadingData(true);
+    setSyncUserRole(activeUser.role);
     const success = await fetchInitialData();
     if (success) {
       startRealtimeSync();
-      setIsInitializing(false);
+      setIsLoadingData(false);
     } else {
-      // Hanya tampilkan error jika pengguna sedang login dan benar-benar tidak punya cache
-      if (user && !hasWarmLocalSnapshot()) {
-        setConnectionError(true);
-      }
-      setIsInitializing(false);
+      setConnectionError(true);
+      setIsLoadingData(false);
     }
-  };
-
-  useEffect(() => {
-    initializeApp();
-    return () => stopRealtimeSync();
   }, []);
 
-  // Sinkronkan objek user jika data USERS dari server diperbarui
+  const handleLogout = useCallback(async () => {
+    stopRealtimeSync();
+    setSyncUserRole(null);
+    setUser(null);
+    setConnectionError(false);
+    setPasswordModalOpen(false);
+    await logout();
+  }, []);
+
+  // Register global server auth-failure listener (401 or 403 PASSWORD_CHANGE_REQUIRED)
+  useEffect(() => {
+    setAuthFailureHandler((code) => {
+      if (code === 'UNAUTHENTICATED') {
+        stopRealtimeSync();
+        setSyncUserRole(null);
+        setUser(null);
+        setIsLoadingData(false);
+        setConnectionError(false);
+      } else if (code === 'PASSWORD_CHANGE_REQUIRED') {
+        stopRealtimeSync();
+        setUser((prev) => (prev ? { ...prev, mustChangePassword: true } : prev));
+        setIsLoadingData(false);
+      }
+    });
+    return () => setAuthFailureHandler(null);
+  }, []);
+
+  // Verify existing HttpOnly server session cookie on boot
+  useEffect(() => {
+    let active = true;
+    const boot = async () => {
+      try {
+        const sessionUser = await checkSession();
+        if (!active) return;
+        if (sessionUser) {
+          setUser(sessionUser);
+          setActiveAdminMenu(isExamOnlyAdmin(sessionUser) ? 'questions' : 'students');
+          setIsCheckingSession(false);
+          if (!sessionUser.mustChangePassword) {
+            await loadAuthorizedData(sessionUser);
+          }
+        } else {
+          setIsCheckingSession(false);
+        }
+      } catch {
+        if (active) setIsCheckingSession(false);
+      }
+    };
+    boot();
+    return () => {
+      active = false;
+      stopRealtimeSync();
+    };
+  }, [loadAuthorizedData]);
+
+  // Keep non-sensitive display metadata (name/gender) synced when server updates
   useEffect(() => {
     const unsubscribe = subscribeToData(() => {
       setUser(prev => {
         if (!prev) return null;
         const latest = getLatestUserById(prev.id);
         if (!latest) return prev;
-        const isExamAdmin = isExamAdminUser(latest);
-        const isFemExam = isFemaleExamAdminUser(latest);
-        const merged: User = isExamAdmin
-          ? {
-              ...latest,
-              role: isFemExam ? Role.ADMIN_SOAL_PUTRI : Role.ADMIN_SOAL,
-              gender: isFemExam ? 'FEMALE' : 'MALE'
-            }
-          : latest;
         if (
-          merged.password !== prev.password ||
-          merged.name !== prev.name ||
-          merged.role !== prev.role ||
-          merged.gender !== prev.gender
+          latest.name !== prev.name ||
+          latest.gender !== prev.gender ||
+          latest.mustChangePassword !== prev.mustChangePassword
         ) {
-          try {
-            window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(merged));
-          } catch (e) {
-            // Ignore storage error
-          }
-          return merged;
+          return {
+            ...prev,
+            name: latest.name,
+            gender: latest.gender,
+            mustChangePassword: latest.mustChangePassword ?? prev.mustChangePassword
+          };
         }
         return prev;
       });
@@ -325,54 +299,41 @@ const App: React.FC = () => {
     return () => unsubscribe();
   }, []);
 
-  const handleLogin = (loggedInUser: User) => {
-    const isExamAdmin = isExamAdminUser(loggedInUser);
-    const isFemExam = isFemaleExamAdminUser(loggedInUser);
-    const normalizedUser: User = isExamAdmin
-      ? {
-          ...loggedInUser,
-          role: isFemExam ? Role.ADMIN_SOAL_PUTRI : Role.ADMIN_SOAL,
-          gender: isFemExam ? 'FEMALE' : 'MALE'
-        }
-      : loggedInUser;
-
-    setSyncUserRole(normalizedUser.role);
-    setUser(normalizedUser);
-    setActiveAdminMenu(isExamAdmin ? 'questions' : 'students');
-    try {
-      window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(normalizedUser));
-    } catch (e) {
-      // Ignore storage error
+  const handleLogin = async (loggedInUser: User) => {
+    setUser(loggedInUser);
+    setActiveAdminMenu(isExamOnlyAdmin(loggedInUser) ? 'questions' : 'students');
+    if (!loggedInUser.mustChangePassword) {
+      await loadAuthorizedData(loggedInUser);
     }
   };
 
-  const handleLogout = () => {
-    setSyncUserRole(null);
-    setUser(null);
+  const handleForcedPasswordUpdate = async (newPass: string) => {
+    if (!user) return;
     try {
-      window.sessionStorage.removeItem(ACTIVE_USER_SESSION_KEY);
-    } catch (e) {
-      // Ignore storage error
+      const updatedFromServer = await changePassword(user.id, newPass.trim());
+      const nextUser: User = updatedFromServer
+        ? { ...updatedFromServer, mustChangePassword: false }
+        : { ...user, mustChangePassword: false };
+      setUser(nextUser);
+      showSuccess('تم تحديث كلمة المرور بنجاح');
+      await loadAuthorizedData(nextUser);
+    } catch (e: any) {
+      showError(e?.message || 'فشل تغيير كلمة المرور');
+      throw e;
     }
   };
 
-  const handlePasswordUpdate = async (newPass: string) => {
-    if (user) {
-      try {
-        const cleanPass = newPass.trim();
-        await changePassword(user.id, cleanPass);
-        const updatedUser: User = { ...user, password: cleanPass };
-        setUser(updatedUser);
-        try {
-          window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, JSON.stringify(updatedUser));
-        } catch (e) {
-          // Ignore storage error
-        }
-        showSuccess('تم تغيير كلمة المرور بنجاح');
-      } catch (e) {
-        showError('فشل تغيير كلمة المرور');
-        throw e;
+  const handleVoluntaryPasswordUpdate = async (newPass: string, currentPass: string) => {
+    if (!user) return;
+    try {
+      const updatedFromServer = await changePassword(user.id, newPass.trim(), currentPass);
+      if (updatedFromServer) {
+        setUser({ ...updatedFromServer, mustChangePassword: false });
       }
+      showSuccess('تم تغيير كلمة المرور بنجاح');
+    } catch (e: any) {
+      showError(e?.message || 'فشل تغيير كلمة المرور');
+      throw e;
     }
   };
 
@@ -390,7 +351,7 @@ const App: React.FC = () => {
     { id: 'whatsapp', label: 'أرقام الواتساب', group: 'settings', icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" /></svg> },
   ];
 
-  if (isInitializing) {
+  if (isCheckingSession || isLoadingData) {
     return (
       <div className="min-h-screen bg-[#042F24] flex flex-col items-center justify-center text-white space-y-5 font-tajawal" dir="rtl">
         <div className="relative flex items-center justify-center">
@@ -403,9 +364,27 @@ const App: React.FC = () => {
         </div>
         <div className="text-center space-y-1">
           <p className="text-base font-bold text-white">جامعة الإمام الشافعي</p>
-          <p className="text-xs text-emerald-200/80 font-medium">جاري تحميل البيانات الأكاديمية...</p>
+          <p className="text-xs text-emerald-200/80 font-medium">
+            {isCheckingSession ? 'جاري التحقق من الجلسة...' : 'جاري تحميل البيانات الأكاديمية...'}
+          </p>
         </div>
       </div>
+    );
+  }
+
+  if (!user) {
+    return <Login onLogin={handleLogin} logoUrl={logoUrl} />;
+  }
+
+  // Server-enforced mandatory password change for ALL roles (Admin, Admin Putri, Admin Soal, Lecturer, Student)
+  if (user.mustChangePassword) {
+    return (
+      <FirstLoginPasswordGate
+        user={user}
+        logoUrl={logoUrl}
+        onSavePassword={handleForcedPasswordUpdate}
+        onLogout={handleLogout}
+      />
     );
   }
 
@@ -421,57 +400,46 @@ const App: React.FC = () => {
         <p className="text-slate-500 mb-6 max-w-sm text-xs leading-relaxed">
           لم نتمكن من جلب البيانات الأكاديمية. يرجى التأكد من اتصال الإنترنت ثم المحاولة مجدداً.
         </p>
-        <button 
-          onClick={initializeApp}
-          className="bg-[#064E3B] hover:bg-emerald-800 text-white font-bold py-2.5 px-6 rounded-xl shadow-sm transition-all flex items-center gap-2 text-xs whitespace-nowrap"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
-          </svg>
-          <span>إعادة المحاولة</span>
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => loadAuthorizedData(user)}
+            className="bg-[#064E3B] hover:bg-emerald-800 text-white font-bold py-2.5 px-6 rounded-xl shadow-sm transition-all flex items-center gap-2 text-xs whitespace-nowrap"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+            </svg>
+            <span>إعادة المحاولة</span>
+          </button>
+          <button
+            onClick={handleLogout}
+            className="bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold py-2.5 px-5 rounded-xl text-xs transition-all"
+          >
+            تسجيل الخروج
+          </button>
+        </div>
       </div>
     );
   }
 
-  if (!user) {
-    return <Login onLogin={handleLogin} logoUrl={logoUrl} />;
-  }
-
-  // Wajib ubah password saat pertama kali login bagi Dosen & Mahasiswa (jika password masih default = ID/NIM/NIY atau 123456)
-  if (isDefaultFirstLoginPassword(user)) {
-    return (
-      <FirstLoginPasswordGate
-        user={user}
-        logoUrl={logoUrl}
-        onSavePassword={handlePasswordUpdate}
-        onLogout={handleLogout}
-      />
-    );
-  }
-
-  const isExamOnlyAdmin = isExamAdminUser(user);
-  const isAdmin =
-    user.role === Role.ADMIN ||
-    user.role === Role.ADMIN_PUTRI ||
-    isExamOnlyAdmin;
-  const visibleAdminNavItems = isExamOnlyAdmin
+  const examOnly = isExamOnlyAdmin(user);
+  const adminUser = isAnyAdmin(user);
+  const visibleAdminNavItems = examOnly
     ? adminNavItems.filter(item => item.id === 'questions')
-    : isAdmin
+    : adminUser
       ? adminNavItems
       : [];
-  const effectiveAdminMenu = isExamOnlyAdmin ? 'questions' : activeAdminMenu;
+  const effectiveAdminMenu = examOnly ? 'questions' : activeAdminMenu;
 
   return (
-    <Layout 
-      user={user} 
-      onLogout={handleLogout} 
+    <Layout
+      user={user}
+      onLogout={handleLogout}
       onChangePassword={() => setPasswordModalOpen(true)}
       logoUrl={logoUrl}
       navItems={visibleAdminNavItems}
       activeNavId={effectiveAdminMenu}
       onNavClick={(id) => {
-        if (isExamOnlyAdmin) {
+        if (examOnly) {
           setActiveAdminMenu('questions');
         } else {
           setActiveAdminMenu(id);
@@ -481,19 +449,19 @@ const App: React.FC = () => {
       {user.role === Role.LECTURER && (
         <LecturerDashboard user={user} />
       )}
-      
+
       {user.role === Role.STUDENT && (
         <StudentDashboard user={user} />
       )}
 
-      {isAdmin && (
-        <AdminDashboard 
-          user={user} 
-          logoUrl={logoUrl} 
-          onUpdateLogo={setLogoUrl} 
-          activeMenu={effectiveAdminMenu} 
+      {adminUser && (
+        <AdminDashboard
+          user={user}
+          logoUrl={logoUrl}
+          onUpdateLogo={setLogoUrl}
+          activeMenu={effectiveAdminMenu}
           onMenuChange={(id) => {
-            if (isExamOnlyAdmin) {
+            if (examOnly) {
               setActiveAdminMenu('questions');
             } else {
               setActiveAdminMenu(id);
@@ -502,10 +470,11 @@ const App: React.FC = () => {
         />
       )}
 
-      <ChangePasswordModal 
-        isOpen={isPasswordModalOpen} 
-        onClose={() => setPasswordModalOpen(false)} 
-        onSave={handlePasswordUpdate}
+      <ChangePasswordModal
+        isOpen={isPasswordModalOpen}
+        userId={user.id}
+        onClose={() => setPasswordModalOpen(false)}
+        onSave={handleVoluntaryPasswordUpdate}
       />
     </Layout>
   );

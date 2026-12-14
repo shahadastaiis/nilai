@@ -12,7 +12,7 @@ env:
 
 jobs:
   build-and-deploy:
-    name: Build & Upload ke cPanel
+    name: Uji, Build & Upload Aset Statis ke cPanel
     runs-on: ubuntu-latest
 
     steps:
@@ -27,35 +27,42 @@ jobs:
       - name: 3. Install Dependencies
         run: npm install --legacy-peer-deps
 
-      - name: 4. Build Production (Vite)
+      - name: 4. Validasi TypeScript & Unit Tests
+        run: |
+          npm run lint
+          npm test
+
+      - name: 5. Build Production (Vite)
         run: npm run build
 
-      - name: 5. Pastikan .htaccess Masuk ke Folder dist
+      - name: 6. Pastikan .htaccess Masuk ke Folder dist (Tanpa File PHP)
         run: |
           if [ -f public/.htaccess ]; then
             cp public/.htaccess dist/.htaccess
           fi
+          rm -f dist/deploy.php dist/api-cache.php
           ls -la dist/
 
-      - name: 6. Upload Otomatis ke cPanel (Bypass Firewall & ModSecurity via HTTPS)
+      - name: 7. Upload Otomatis ke cPanel via HTTPS (Token Deploy + SSL Terverifikasi Penuh)
         env:
-          FTP_HOST: ${{ secrets.FTP_SERVER }}
-          FTP_USER: ${{ secrets.FTP_USERNAME }}
-          FTP_PASS: ${{ secrets.FTP_PASSWORD }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         run: |
           node -e '
             const fs = require("fs");
             const path = require("path");
             const https = require("https");
 
-            const rawHost = (process.env.FTP_HOST || "").trim();
-            const hostClean = rawHost
-              .replace(/^(ftp|ftps|http|https):\/\//i, "")
+            const deployToken = (process.env.DEPLOY_TOKEN || "").trim();
+            if (!deployToken) {
+              console.error("❌ Secret DEPLOY_TOKEN belum diatur pada GitHub Repository Secrets.");
+              process.exit(1);
+            }
+
+            const targetHost = (process.env.DEPLOY_HOST || "nilai.stai-imamsyafii.ac.id")
+              .replace(/^https?:\/\//i, "")
               .replace(/\/.*$/, "")
-              .replace(/:.*$/, "")
               .trim();
-            const userClean = (process.env.FTP_USER || "").trim();
-            const passClean = process.env.FTP_PASS || "";
 
             const preFinalFiles = {};
             const finalFiles = {};
@@ -67,11 +74,10 @@ jobs:
                 if (entry.isDirectory()) {
                   if (rel === "assets/aistudio") continue;
                   walk(full, rel);
-                } else if (rel !== "deploy.php") {
+                } else {
+                  // File .php dikelola manual lewat cPanel File Manager demi keamanan (deploy.php menolak .php)
+                  if (/\.php$/i.test(rel)) continue;
                   const b64 = fs.readFileSync(full).toString("base64");
-                  // index.html dan file level atas di assets/* WAJIB masuk batch TERAKHIR
-                  // agar deploy.php pada batch sebelumnya tidak pernah menghapusnya,
-                  // sekaligus memastikan semua chunk JS sudah terunggah sebelum index.html diperbarui.
                   const isTopLevelAsset = rel.startsWith("assets/") && !rel.slice("assets/".length).includes("/");
                   if (rel === "index.html" || isTopLevelAsset) {
                     finalFiles[rel] = b64;
@@ -83,7 +89,6 @@ jobs:
             }
             walk("dist");
 
-            // Bagi menjadi beberapa batch (maks ~1.3 MB base64 per batch) agar aman di bawah batas PHP upload_max_filesize (2MB)
             const MAX_BATCH_BYTES = 1300 * 1024;
             const batches = [];
 
@@ -109,18 +114,18 @@ jobs:
             createBatches(finalFiles);
 
             console.log("==========================================");
+            console.log("Target Host:", targetHost);
             console.log("Total paket pengiriman (batch):", batches.length);
             console.log("==========================================");
 
-            const boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW";
+            const boundary = "----SiakadSecureDeployBoundary7MA4YWxk";
 
-            function sendBatch(targetHost, filesObj, shouldClean) {
+            function sendBatch(filesObj, shouldClean) {
               return new Promise((resolve) => {
                 const rawJson = JSON.stringify({ files: filesObj }).replace(/"\.htaccess"/g, "\"\\u002ehtaccess\"");
                 const body = Buffer.concat([
                   Buffer.from(
-                    `--${boundary}\r\nContent-Disposition: form-data; name="user"\r\n\r\n${userClean}\r\n` +
-                    `--${boundary}\r\nContent-Disposition: form-data; name="pass"\r\n\r\n${passClean}\r\n` +
+                    `--${boundary}\r\nContent-Disposition: form-data; name="token"\r\n\r\n${deployToken}\r\n` +
                     `--${boundary}\r\nContent-Disposition: form-data; name="clean"\r\n\r\n${shouldClean ? "1" : "0"}\r\n` +
                     `--${boundary}\r\nContent-Disposition: form-data; name="manifest"; filename="data.txt"\r\nContent-Type: text/plain\r\n\r\n`
                   ),
@@ -133,16 +138,13 @@ jobs:
                   port: 443,
                   path: "/deploy.php",
                   method: "POST",
-                  servername: "nilai.stai-imamsyafii.ac.id",
-                  rejectUnauthorized: false,
+                  servername: targetHost,
+                  rejectUnauthorized: true,
                   timeout: 60000,
                   headers: {
-                    "Host": "nilai.stai-imamsyafii.ac.id",
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+                    "Host": targetHost,
+                    "Authorization": `Bearer ${deployToken}`,
                     "Content-Type": `multipart/form-data; boundary=${boundary}`,
-                    "Referer": "https://nilai.stai-imamsyafii.ac.id/",
-                    "Origin": "https://nilai.stai-imamsyafii.ac.id",
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                     "Content-Length": body.length
                   }
                 }, (res) => {
@@ -160,15 +162,15 @@ jobs:
             function fetchUrl(urlPath) {
               return new Promise((resolve) => {
                 const req = https.request({
-                  host: "nilai.stai-imamsyafii.ac.id",
+                  host: targetHost,
                   port: 443,
                   path: urlPath,
                   method: "GET",
-                  servername: "nilai.stai-imamsyafii.ac.id",
-                  rejectUnauthorized: false,
+                  servername: targetHost,
+                  rejectUnauthorized: true,
                   timeout: 30000,
                   headers: {
-                    "Host": "nilai.stai-imamsyafii.ac.id",
+                    "Host": targetHost,
                     "Cache-Control": "no-cache"
                   }
                 }, (res) => {
@@ -189,37 +191,21 @@ jobs:
             }
 
             (async () => {
-              const targets = ["nilai.stai-imamsyafii.ac.id"];
-              if (/^\d+\.\d+\.\d+\.\d+$/.test(hostClean)) {
-                targets.push(hostClean);
-              }
-
               for (let i = 0; i < batches.length; i++) {
                 const batchFiles = batches[i];
                 const names = Object.keys(batchFiles);
                 const approxKb = Math.round(Buffer.byteLength(JSON.stringify({ files: batchFiles })) / 1024);
                 console.log(`Mengirim Batch ${i + 1}/${batches.length} (~${approxKb} KB): ${names.join(", ")}`);
 
-                let batchOk = false;
-                for (const t of targets) {
-                  const res = await sendBatch(t, batchFiles, i === 0);
-                  console.log(`  -> [${t}] Status HTTP: ${res.status} | Respons: ${res.body}`);
-                  if (res.body.includes("DEPLOY_SUCCESS_OK")) {
-                    batchOk = true;
-                    break;
-                  }
-                }
-
-                if (!batchOk) {
-                  console.error("==========================================");
+                const res = await sendBatch(batchFiles, i === 0);
+                console.log(`  -> [${targetHost}] Status HTTP: ${res.status} | Respons: ${res.body}`);
+                if (!res.body.includes("DEPLOY_SUCCESS_OK")) {
                   console.error(`❌ Gagal mengirim Batch ${i + 1}. Periksa pesan Respons di atas.`);
-                  console.error("==========================================");
                   process.exit(1);
                 }
               }
 
-              // Verifikasi langsung ke website live agar tidak pernah terjadi layar putih (JS 404 / MIME text/html)
-              console.log("Memverifikasi semua script JS pada https://nilai.stai-imamsyafii.ac.id/ ...");
+              console.log(`Memverifikasi semua script JS pada https://${targetHost}/ ...`);
               const htmlRes = await fetchUrl("/?v=" + Date.now());
               const jsMatches = [...htmlRes.body.matchAll(/(?:src|href)="\.\/(assets\/[^"]+\.js)"/g)].map(m => "/" + m[1]);
               if (jsMatches.length === 0) {
@@ -238,11 +224,8 @@ jobs:
 
               console.log("==========================================");
               console.log("✅ DEPLOY OTOMATIS & VERIFIKASI JS BERHASIL 100%!");
-              console.log("Website SIAKAD sudah aktif di: https://nilai.stai-imamsyafii.ac.id");
+              console.log(`Website SIAKAD aktif di: https://${targetHost}`);
               console.log("==========================================");
               process.exit(0);
             })();
           '
-
-
-

@@ -36,11 +36,12 @@ export interface NavItem {
 // --- MASTER DATA ---
 export interface User {
   id: string; // NIY or NIM (Unique Key)
-  password?: string;
+  password?: string; // Only used transiently when creating/resetting users; never returned by server
   name: string;
   role: Role;
   gender: 'MALE' | 'FEMALE';
-  status: UserStatus; 
+  status: UserStatus;
+  mustChangePassword?: boolean;
 }
 
 export interface MasterSubject {

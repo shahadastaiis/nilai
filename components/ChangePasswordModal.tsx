@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
+import { validateStrongPassword } from '../services/dataService';
 
 interface ChangePasswordModalProps {
   isOpen: boolean;
+  userId: string;
   onClose: () => void;
-  onSave: (password: string) => Promise<void>;
+  onSave: (newPassword: string, currentPassword: string) => Promise<void>;
 }
 
-const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClose, onSave }) => {
+const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, userId, onClose, onSave }) => {
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -16,24 +19,30 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClo
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      setError('كلمتا المرور غير متطابقتين');
+    if (!currentPassword.trim()) {
+      setError('يرجى إدخال كلمة المرور الحالية.');
       return;
     }
-    if (newPassword.length < 4) {
-      setError('كلمة المرور قصيرة جداً');
+    const validationErr = validateStrongPassword(newPassword, userId, currentPassword);
+    if (validationErr) {
+      setError(validationErr);
+      return;
+    }
+    if (newPassword.trim() !== confirmPassword.trim()) {
+      setError('كلمتا المرور غير متطابقتين');
       return;
     }
 
     setLoading(true);
     setError('');
     try {
-      await onSave(newPassword);
+      await onSave(newPassword.trim(), currentPassword);
+      setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       onClose();
-    } catch (err) {
-      setError('حدث خطأ أثناء الحفظ');
+    } catch (err: any) {
+      setError(err?.message || 'حدث خطأ أثناء الحفظ');
     } finally {
       setLoading(false);
     }
@@ -53,13 +62,26 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClo
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
-        
+
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {error && (
-            <div className="bg-red-50 text-red-600 p-2.5 rounded-xl text-xs text-center border border-red-100 font-bold">
+            <div className="bg-red-50 text-red-600 p-2.5 rounded-xl text-xs text-center border border-red-100 font-bold leading-relaxed">
               {error}
             </div>
           )}
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1.5">كلمة المرور الحالية</label>
+            <input
+              type="password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/15 focus:border-[#064E3B] outline-none transition-all text-sm font-mono"
+              placeholder="••••••••"
+              dir="ltr"
+              required
+            />
+          </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">كلمة المرور الجديدة</label>
@@ -68,8 +90,9 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClo
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/15 focus:border-[#064E3B] outline-none transition-all text-sm font-mono"
-              placeholder="••••••"
+              placeholder="8 خانات (حروف وأرقام)"
               dir="ltr"
+              minLength={8}
               required
             />
           </div>
@@ -81,8 +104,9 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClo
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500/15 focus:border-[#064E3B] outline-none transition-all text-sm font-mono"
-              placeholder="••••••"
+              placeholder="••••••••"
               dir="ltr"
+              minLength={8}
               required
             />
           </div>
