@@ -89,7 +89,7 @@ jobs:
             }
             walk("dist");
 
-            const MAX_BATCH_BYTES = 1300 * 1024;
+            const MAX_BATCH_BYTES = 750 * 1024;
             const batches = [];
 
             function createBatches(fileMap) {
@@ -119,6 +119,7 @@ jobs:
             console.log("==========================================");
 
             const boundary = "----SiakadSecureDeployBoundary7MA4YWxk";
+            const DEFAULT_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 
             function sendBatch(filesObj, shouldClean) {
               return new Promise((resolve) => {
@@ -127,7 +128,7 @@ jobs:
                   Buffer.from(
                     `--${boundary}\r\nContent-Disposition: form-data; name="token"\r\n\r\n${deployToken}\r\n` +
                     `--${boundary}\r\nContent-Disposition: form-data; name="clean"\r\n\r\n${shouldClean ? "1" : "0"}\r\n` +
-                    `--${boundary}\r\nContent-Disposition: form-data; name="manifest"; filename="data.txt"\r\nContent-Type: text/plain\r\n\r\n`
+                    `--${boundary}\r\nContent-Disposition: form-data; name="manifest"; filename="manifest.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`
                   ),
                   Buffer.from(rawJson),
                   Buffer.from(`\r\n--${boundary}--\r\n`)
@@ -143,7 +144,9 @@ jobs:
                   timeout: 60000,
                   headers: {
                     "Host": targetHost,
-                    "Authorization": `Bearer ${deployToken}`,
+                    "User-Agent": DEFAULT_UA,
+                    "Accept": "text/plain, application/json, */*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
                     "Content-Type": `multipart/form-data; boundary=${boundary}`,
                     "Content-Length": body.length
                   }
@@ -171,6 +174,8 @@ jobs:
                   timeout: 30000,
                   headers: {
                     "Host": targetHost,
+                    "User-Agent": DEFAULT_UA,
+                    "Accept": "text/html, application/javascript, text/css, */*;q=0.8",
                     "Cache-Control": "no-cache"
                   }
                 }, (res) => {
