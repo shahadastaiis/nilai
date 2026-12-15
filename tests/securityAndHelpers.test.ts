@@ -22,7 +22,7 @@ import {
   resolveAutoSaveStatus,
   cleanExamQuestionsForSave
 } from '../components/exam/examDraftStorage';
-import { normalizeQuranBrackets } from '../utils/examWordHelper';
+import { normalizeQuranBrackets, buildExamWordDocumentXml } from '../utils/examWordHelper';
 
 describe('Explicit Role & RBAC Helpers (Zero Substring Privilege Escalation)', () => {
   it('never escalates a student named "Putri" or with ID containing "adminsoal"', () => {
@@ -282,6 +282,36 @@ describe('Quranic Verse Bracket Normalization ((( ... )) only)', () => {
     expect(normalizeQuranBrackets('قال تعالى: "اقرأ باسم ربك"')).toBe(
       'قال تعالى: "اقرأ باسم ربك"'
     );
+  });
+
+  it('generates Word template XML with literal (( ... )) in instructions and sample question', () => {
+    const xml = buildExamWordDocumentXml(
+      {
+        id: 'TEST_PAPER',
+        academicYearId: 'Y1',
+        period: 'UAS_SEM1',
+        semester: 1,
+        isRemidi: false,
+        classSubjectId: 'CS1',
+        classId: 'C1',
+        className: 'المستوى الأول',
+        classGender: 'MALE',
+        subjectCode: 'TFS101',
+        subjectName: 'التفسير',
+        lecturerId: 'L1',
+        lecturerName: 'د. أحمد',
+        instructionText: '',
+        durationText: '90 دقيقة',
+        questions: [],
+        status: 'DRAFT',
+        updatedAt: ''
+      },
+      '1447هـ'
+    );
+    expect(xml).toContain('بين قوسين مزدوجين (( ... )) فقط');
+    expect(xml).toContain('(( قُلْ هُوَ اللَّهُ أَحَدٌ ))');
+    expect(xml).toContain('(( إِنَّا أَنزَلْنَاهُ قُرْآنًا عَرَبِيًّا لَّعَلَّكُمْ تَعْقِلُونَ ))');
+    expect(xml).not.toContain('﴿ ... ﴾');
   });
 });
 

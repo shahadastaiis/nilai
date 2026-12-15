@@ -403,6 +403,11 @@ export const RichExamTextInput: React.FC<RichExamTextInputProps> = ({
       const nextHtml = valueToRichEditorHtml(currentSerialized);
       if (el.innerHTML !== nextHtml) {
         el.innerHTML = nextHtml;
+        const normalizedSerialized = serializeRichEditorDom(el);
+        if (normalizedSerialized !== currentSerialized) {
+          lastEmittedValueRef.current = normalizedSerialized;
+          onChange(normalizedSerialized);
+        }
       }
     }
   };

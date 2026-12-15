@@ -1591,7 +1591,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
                         type="button"
                         onMouseDown={e => e.preventDefault()}
                         onClick={() => insertQuranVerseBracket(qIdx)}
-                        title="إدراج قوسي آية قرآنية بخط المصحف العثماني ﴿ ... ﴾"
+                        title="إدراج آية قرآنية بخط المصحف العثماني (أو اكتبها بين قوسين مزدوجين (( ... )))"
                         className="h-6 px-2 rounded-md hover:bg-emerald-50/60 hover:text-[#064E3B] text-slate-700 text-[11px] font-extrabold transition-colors whitespace-nowrap cursor-pointer"
                       >
                         ﴿آية﴾
@@ -1875,7 +1875,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
                               type="button"
                               onMouseDown={e => e.preventDefault()}
                               onClick={() => insertQuranBracketInSubPoint(qIdx, sIdx)}
-                              title="إدراج آية قرآنية بخط المصحف العثماني ﴿ ... ﴾ في هذا الفرع"
+                              title="إدراج آية قرآنية بخط المصحف العثماني في هذا الفرع (أو اكتبها بين (( ... )))"
                               className="h-8 px-2 rounded-lg border border-emerald-200/90 bg-emerald-50/70 hover:bg-emerald-100 text-[#064E3B] text-[11px] font-extrabold shrink-0 transition-colors cursor-pointer"
                             >
                               ﴿آية﴾

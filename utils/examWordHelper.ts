@@ -146,12 +146,10 @@ const buildWordParagraphXml = (opts: WordParagraphOptions): string => {
   `;
 };
 
-export const downloadExamWordTemplate = async (
+export const buildExamWordDocumentXml = (
   paper: ExamPaperRecord,
   yearName: string
-): Promise<void> => {
-  const JSZip = await loadJSZip();
-  const zip = new JSZip();
+): string => {
   const periodInfo = getExamPeriodArabicLabel(paper.period);
   const genderLabel = paper.classGender === 'FEMALE' ? 'بنات' : 'بنين';
 
@@ -192,7 +190,7 @@ export const downloadExamWordTemplate = async (
       spaceAfter: 30
     }),
     buildWordParagraphXml({
-      text: '٢- الآيات القرآنية: ضع الآية بين قوسين مزدوجين (( ... )) لتُطبع تلقائياً بخط المصحف العثماني.',
+      text: '٢- الآيات القرآنية: ضع الآية بين قوسين مزدوجين (( ... )) فقط لتُطبع تلقائياً بخط المصحف العثماني، مثال: (( قُلْ هُوَ اللَّهُ أَحَدٌ )).',
       bold: true,
       color: '064E3B',
       sizeHalfPt: 27,
@@ -365,7 +363,7 @@ export const downloadExamWordTemplate = async (
     );
   }
 
-  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
     ${paragraphs.join('\n')}
@@ -376,6 +374,15 @@ export const downloadExamWordTemplate = async (
     </w:sectPr>
   </w:body>
 </w:document>`;
+};
+
+export const downloadExamWordTemplate = async (
+  paper: ExamPaperRecord,
+  yearName: string
+): Promise<void> => {
+  const JSZip = await loadJSZip();
+  const zip = new JSZip();
+  const documentXml = buildExamWordDocumentXml(paper, yearName);
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
