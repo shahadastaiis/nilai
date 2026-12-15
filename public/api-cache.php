@@ -66,7 +66,7 @@ if (is_file($mysqlModulePath)) {
 
 $MYSQL_PDO_SINGLETON = null;
 function get_mysql_pdo() {
-    global $MYSQL_PDO_SINGLETON, $config;
+    global $MYSQL_PDO_SINGLETON, $config, $PRIVATE_DIR;
     if ($MYSQL_PDO_SINGLETON instanceof PDO) {
         return $MYSQL_PDO_SINGLETON;
     }
@@ -77,6 +77,9 @@ function get_mysql_pdo() {
     }
     try {
         $MYSQL_PDO_SINGLETON = siakad_mysql_connect($config);
+        if (function_exists('siakad_mysql_ensure_latest_schema')) {
+            siakad_mysql_ensure_latest_schema($MYSQL_PDO_SINGLETON, $PRIVATE_DIR);
+        }
         return $MYSQL_PDO_SINGLETON;
     } catch (Throwable $e) {
         http_response_code(503);

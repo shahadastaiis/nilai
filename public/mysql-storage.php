@@ -274,6 +274,29 @@ function siakad_mysql_ensure_schema(PDO $pdo) {
     }
 }
 
+/**
+ * Jalankan auto-migrasi skema non-destruktif tepat satu kali per versi skema
+ * agar upload file PHP baru ke cPanel otomatis membuat tabel/kolom baru tanpa error 500
+ * dan tanpa overhead DDL pada request berikutnya.
+ */
+function siakad_mysql_ensure_latest_schema(PDO $pdo, $privateDir = '') {
+    $schemaVersion = 'v2_sem2_groups';
+    $flagFile = ($privateDir !== '' && is_dir($privateDir))
+        ? rtrim($privateDir, '/\\') . DIRECTORY_SEPARATOR . 'mysql_schema_' . $schemaVersion . '.done'
+        : '';
+
+    if ($flagFile !== '' && is_file($flagFile)) {
+        return;
+    }
+
+    siakad_mysql_ensure_schema($pdo);
+
+    if ($flagFile !== '') {
+        @file_put_contents($flagFile, gmdate('c'), LOCK_EX);
+        @chmod($flagFile, 0600);
+    }
+}
+
 function siakad_mysql_bool_int($val) {
     if ($val === true || $val === 1) return 1;
     $s = strtolower(trim((string)$val));
@@ -677,7 +700,16 @@ function siakad_mysql_read_entity(PDO $pdo, $entity) {
         return array();
     }
     $mysqlTable = $tableMap[$entity];
-    $stmt = $pdo->query("SELECT `row_json` FROM `{$mysqlTable}`");
+    try {
+        $stmt = $pdo->query("SELECT `row_json` FROM `{$mysqlTable}`");
+    } catch (PDOException $e) {
+        if ((string)$e->getCode() === '42S02') {
+            siakad_mysql_ensure_schema($pdo);
+            $stmt = $pdo->query("SELECT `row_json` FROM `{$mysqlTable}`");
+        } else {
+            throw $e;
+        }
+    }
     $out = array();
     while ($r = $stmt->fetch(PDO::FETCH_ASSOC)) {
         $decoded = @json_decode((string)$r['row_json'], true);
