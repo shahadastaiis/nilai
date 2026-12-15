@@ -28,6 +28,7 @@ interface WordParagraphOptions {
   spaceAfter?: number;
   spaceBefore?: number;
   borderBottom?: boolean;
+  skipQuranNormalize?: boolean;
 }
 
 const buildWordParagraphXml = (opts: WordParagraphOptions): string => {
@@ -44,7 +45,9 @@ const buildWordParagraphXml = (opts: WordParagraphOptions): string => {
 
   // Pisahkan teks biasa (Traditional Arabic) dan teks الآيات القرآنية ﴿ ... ﴾ (KFGQPC Uthmanic Script HAFS)
   // sekaligus mendukung format inline Bold (**...**), Italic (*...*), dan Underline (__...__)
-  const parts = normalizeQuranBrackets(String(opts.text || '')).split(/(﴿[^﴾]*﴾)/g);
+  const rawText = String(opts.text || '');
+  const preparedText = opts.skipQuranNormalize ? rawText : normalizeQuranBrackets(rawText);
+  const parts = preparedText.split(/(﴿[^﴾]*﴾)/g);
 
   const buildFormattedRunsForSegment = (segmentText: string, isQuran: boolean): string => {
     const canonical = segmentText
@@ -189,12 +192,13 @@ export const downloadExamWordTemplate = async (
       spaceAfter: 30
     }),
     buildWordParagraphXml({
-      text: '٢- الآيات القرآنية: ضع الآية بين قوسين قرآنيين ﴿ ... ﴾ أو قوسين مزدوجين (( ... )) أو { ... } لتُطبع تلقائياً بخط المصحف العثماني.',
+      text: '٢- الآيات القرآنية: ضع الآية بين قوسين مزدوجين (( ... )) لتُطبع تلقائياً بخط المصحف العثماني.',
       bold: true,
       color: '064E3B',
       sizeHalfPt: 27,
       shadingFill: 'ECFDF5',
-      spaceAfter: 30
+      spaceAfter: 30,
+      skipQuranNormalize: true
     }),
     buildWordParagraphXml({
       text: '٣- الأبيات الشعرية: اكتب الشطر الأول ثم ثلاث نقاط (...) ثم الشطر الثاني في سطر واحد (مثال: صدر البيت ... عجز البيت).',
@@ -317,11 +321,12 @@ export const downloadExamWordTemplate = async (
     // نماذج تطبيقية جاهزة للتعديل المباشر
     paragraphs.push(
       buildWordParagraphXml({
-        text: '**س1:** قال الله تعالى: ﴿ إِنَّا أَنزَلْنَاهُ قُرْآنًا عَرَبِيًّا لَّعَلَّكُمْ تَعْقِلُونَ ﴾، أجب عما يأتي:',
+        text: '**س1:** قال الله تعالى: (( إِنَّا أَنزَلْنَاهُ قُرْآنًا عَرَبِيًّا لَّعَلَّكُمْ تَعْقِلُونَ ))، أجب عما يأتي:',
         bold: false,
         sizeHalfPt: 32,
         spaceBefore: 80,
-        spaceAfter: 60
+        spaceAfter: 60,
+        skipQuranNormalize: true
       }),
       buildWordParagraphXml({
         text: 'أ. بيّن المعنى الإجمالي للآية الكريمة.',
@@ -472,25 +477,12 @@ export interface ParsedExamWordResult {
   questions: ExamQuestionItem[];
 }
 
-// Konversi otomatis berbagai bentuk kurung ayat Al-Qur'an menjadi ﴿ ... ﴾:
-// - (( ... ))
-// - {{ ... }}
-// - { ... }
-// - قال تعالى: "..." / قال الله تعالى: (...) / قوله تعالى: «...»
+// Konversi otomatis kurung ganda (( ... )) menjadi kurung ayat Al-Qur'an ﴿ ... ﴾
+// (hanya (( ... )) agar seragam dan tidak membingungkan, sembari tetap merapikan ﴿ ... ﴾ yang sudah tersimpan)
 export const normalizeQuranBrackets = (text: string): string => {
   return String(text || '')
     .replace(/[\u200E\u200F\u202A-\u202E]/g, '')
-    .replace(/\(\(\s*([^)]+?)\s*\)\)/g, '﴿ $1 ﴾')
-    .replace(/\{\{\s*([^}]+?)\s*\}\}/g, '﴿ $1 ﴾')
-    .replace(/\{([^{}0-9A-Za-z]{3,})\}/g, '﴿ $1 ﴾')
-    .replace(
-      /(قال(?:\s+الله)?\s+تعالى\s*[:：]?\s*)(?:["«(]\s*([^"»)]+?)\s*["»)])/g,
-      '$1﴿ $2 ﴾'
-    )
-    .replace(
-      /(قوله\s+تعالى\s*[:：]?\s*)(?:["«(]\s*([^"»)]+?)\s*["»)])/g,
-      '$1﴿ $2 ﴾'
-    )
+    .replace(/\(\(\s*((?:(?!\)\))[^\r\n])+?)\s*\)\)/g, '﴿ $1 ﴾')
     .replace(/﴿\s+/g, '﴿ ')
     .replace(/\s+﴾/g, ' ﴾');
 };

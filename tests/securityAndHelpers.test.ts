@@ -22,6 +22,7 @@ import {
   resolveAutoSaveStatus,
   cleanExamQuestionsForSave
 } from '../components/exam/examDraftStorage';
+import { normalizeQuranBrackets } from '../utils/examWordHelper';
 
 describe('Explicit Role & RBAC Helpers (Zero Substring Privilege Escalation)', () => {
   it('never escalates a student named "Putri" or with ID containing "adminsoal"', () => {
@@ -267,6 +268,20 @@ describe('Exam Editor Sync Guard & Local Draft Recovery (No Mid-Typing Reset)', 
     expect(cleaned).toHaveLength(1);
     expect(cleaned[0].questionText).toBe('السؤال الأول');
     expect(cleaned[0].subPoints).toEqual(['أ']);
+  });
+});
+
+describe('Quranic Verse Bracket Normalization ((( ... )) only)', () => {
+  it('converts only (( ... )) into ﴿ ... ﴾ and leaves { ... }, {{ ... }}, and quoted text untouched', () => {
+    expect(normalizeQuranBrackets('قال الله تعالى: (( قُلْ هُوَ اللَّهُ أَحَدٌ ))')).toBe(
+      'قال الله تعالى: ﴿ قُلْ هُوَ اللَّهُ أَحَدٌ ﴾'
+    );
+    expect(normalizeQuranBrackets('النص { بين معقوفين } و {{ مزدوج }}')).toBe(
+      'النص { بين معقوفين } و {{ مزدوج }}'
+    );
+    expect(normalizeQuranBrackets('قال تعالى: "اقرأ باسم ربك"')).toBe(
+      'قال تعالى: "اقرأ باسم ربك"'
+    );
   });
 });
 
