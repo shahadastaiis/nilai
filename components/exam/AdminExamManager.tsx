@@ -388,8 +388,8 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     await toggleExamPeriodAccess(selectedYearId, period, nextOpen);
     showSuccess(
       nextOpen
-        ? 'تم فتح صلاحية إدخال الأسئلة للمحاضرين.'
-        : 'تم إغلاق صلاحية إدخال الأسئلة للمحاضرين.'
+        ? 'تم فتح صلاحية إدخال الأسئلة للمدرسين.'
+        : 'تم إغلاق صلاحية إدخال الأسئلة للمدرسين.'
     );
   };
 
@@ -455,7 +455,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     }
     setRevisionModalPaper(null);
     setRevisionNotesInput('');
-    showSuccess('تم فتح قفل التعديل للمحاضر وحفظ ملاحظات المراجعة في النظام.');
+    showSuccess('تم فتح قفل التعديل للمدرس وحفظ ملاحظات المراجعة في النظام.');
 
     if (openWhatsAppAfterSave) {
       const waUrl = buildRevisionWhatsAppUrl(targetPaper, yearName, finalNotes, phoneToUse);
@@ -511,7 +511,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       instructionText: examSettings.defaultInstructionText || DEFAULT_EXAM_INSTRUCTION,
       durationText: examSettings.defaultDurationText || DEFAULT_EXAM_DURATION,
       questions: [],
-      updatedAt: new Date().toISOString()
+      updatedAt: ''
     });
   };
 
@@ -628,7 +628,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
   const handleApproveUnlockRequest = async (paper: ExamPaperRecord) => {
     const ok = await confirmAction(
       'الموافقة على فتح قفل التعديل',
-      `هل تريد الموافقة على فتح قفل التعديل لأسئلة مقرر (${paper.subjectName} — ${paper.className}) ليتمكن المحاضر من تعديلها وإعادة إرسالها؟`,
+      `هل تريد الموافقة على فتح قفل التعديل لأسئلة مقرر (${paper.subjectName} — ${paper.className}) ليتمكن المدرس من تعديلها وإعادة إرسالها؟`,
       'نعم، فتح التعديل'
     );
     if (!ok) return;
@@ -637,7 +637,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       if (updated && editingPaper && editingPaper.id === paper.id) {
         setEditingPaper(updated);
       }
-      showSuccess('تمت الموافقة وفتح قفل التعديل للمحاضر بنجاح.');
+      showSuccess('تمت الموافقة وفتح قفل التعديل للمدرس بنجاح.');
     } catch (err: any) {
       showError(err?.message || 'فشل فتح قفل التعديل.');
     }
@@ -678,6 +678,14 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
             setEditingPaper(null);
             showSuccess('تم حفظ التعديلات على الأسئلة بنجاح.');
           }}
+          onAutoSaveDraft={async updated => {
+            const saved = await saveExamPaper({
+              ...updated,
+              status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT'
+            });
+            setEditingPaper(prev => (prev && prev.id === saved.id ? saved : prev));
+            return saved;
+          }}
           onSubmitFinal={async updated => {
             await saveExamPaper({ ...updated, status: 'SUBMITTED' });
             setEditingPaper(null);
@@ -708,10 +716,10 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                 <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-500 text-white text-[11px] font-extrabold tabular-nums shrink-0">
                   {allPendingUnlockRequests.length}
                 </span>
-                <span>طلبات فتح قفل تعديل الأسئلة من المحاضرين (بانتظار الموافقة)</span>
+                <span>طلبات فتح قفل تعديل الأسئلة من المدرسين (بانتظار الموافقة)</span>
               </div>
               <p className="text-[11px] sm:text-xs font-bold text-amber-800 mt-0.5">
-                بعد الموافقة يتم فتح التعديل للمحاضر مؤقتاً حتى يقوم بإعادة الإرسال النهائي.
+                بعد الموافقة يتم فتح التعديل للمدرس مؤقتاً حتى يقوم بإعادة الإرسال النهائي.
               </p>
             </div>
             {stats.unlockRequests > 0 && (
@@ -746,7 +754,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                     </span>
                   </div>
                   <div className="text-[11px] font-bold text-slate-600">
-                    المحاضر: <span className="text-slate-800">{req.lecturerName}</span>
+                    المدرس: <span className="text-slate-800">{req.lecturerName}</span>
                     {req.paper.editRequestReason && (
                       <>
                         {' · '}
@@ -798,7 +806,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         <div className="bg-purple-50 border border-purple-300 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="text-xs sm:text-sm font-extrabold text-purple-950">
-              إشعار تعديل الأسئلة: قام المحاضرون بتعديل وإعادة إرسال ({stats.resubmitted}) مقرر بعد المراجعة
+              إشعار تعديل الأسئلة: قام المدرسون بتعديل وإعادة إرسال ({stats.resubmitted}) مقرر بعد المراجعة
             </div>
             <p className="text-xs font-bold text-purple-800 mt-0.5">
               يمكنك الآن عرض الأسئلة المعدلة ومقارنتها بملاحظات الرئيس السابقة أو طباعتها واعتمادها نهائياً.
@@ -840,7 +848,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
             إدارة ومراجعة أسئلة الاختبارات (صفحة واحدة A4)
           </h2>
           <p className="text-xs text-slate-500 font-bold mt-0.5">
-            طباعة الأسئلة للمراجعة مع رئيس اللجنة، إرسال ملاحظات التعديل للمحاضر، والطباعة النهائية للمظاريف السرية
+            طباعة الأسئلة للمراجعة مع رئيس اللجنة، إرسال ملاحظات التعديل للمدرس، والطباعة النهائية للمظاريف السرية
           </p>
         </div>
 
@@ -865,7 +873,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
 
                 <div className="flex items-center justify-between pt-1 border-t border-slate-200/70">
                   <span className="text-[11px] font-bold text-slate-600">
-                    صلاحية إدخال المحاضر:
+                    صلاحية إدخال المدرس:
                   </span>
                   <button
                     type="button"
@@ -1030,7 +1038,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
               : 'border-slate-200 bg-white'
           }`}
         >
-          <div className="text-[11px] font-bold text-amber-700">مطلوب تعديل (لدى المحاضر)</div>
+          <div className="text-[11px] font-bold text-amber-700">مطلوب تعديل (لدى المدرس)</div>
           <div className="text-lg font-extrabold text-amber-900 tabular-nums mt-0.5">
             {stats.revision}
           </div>
@@ -1121,7 +1129,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
             type="text"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
-            placeholder="بحث باسم المقرر، المحاضر، أو الفصل..."
+            placeholder="بحث باسم المقرر، المدرس، أو الفصل..."
             className="w-full h-9 px-3.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:border-[#064E3B]"
           />
         </div>
@@ -1169,7 +1177,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                         </div>
                         {row.paper && row.paper.editRequestStatus === 'PENDING' && (
                           <div className="mt-1.5 text-[11px] font-bold text-amber-950 bg-amber-50/90 border border-amber-300 rounded-lg p-2 whitespace-pre-line max-w-md">
-                            <span className="font-extrabold">طلب فتح التعديل من المحاضر: </span>
+                            <span className="font-extrabold">طلب فتح التعديل من المدرس: </span>
                             {row.paper.editRequestReason || 'يرجى فتح قفل التعديل'}
                           </div>
                         )}
@@ -1235,7 +1243,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                               <span>
                                 {row.paper?.editRequestStatus === 'APPROVED'
                                   ? 'مفتوح للتعديل (بموافقة)'
-                                  : 'مسودة لدى المحاضر'}
+                                  : 'مسودة لدى المدرس'}
                               </span>
                             </span>
                           )}
@@ -1275,7 +1283,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleApproveUnlockRequest(row.paper!)}
-                                    title="الموافقة على طلب المحاضر وفتح قفل التعديل"
+                                    title="الموافقة على طلب المدرس وفتح قفل التعديل"
                                     className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold transition-colors inline-flex items-center gap-1 cursor-pointer shadow-2xs"
                                   >
                                     <span>موافقة وفتح</span>
@@ -1323,7 +1331,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleOpenRevisionModal(row.paper!)}
-                                title="إرسال ملاحظات المراجعة وفتح القفل للمحاضر"
+                                title="إرسال ملاحظات المراجعة وفتح القفل للمدرس"
                                 className="h-8 px-3 rounded-lg border border-amber-300 bg-amber-50/90 hover:bg-amber-100 text-amber-900 text-xs font-extrabold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                               >
                                 <svg className="w-3.5 h-3.5 shrink-0 text-amber-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1336,7 +1344,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleSendWhatsAppForPaperRow(row.paper!)}
-                                  title="إرسال ملاحظات المراجعة إلى واتساب المحاضر مباشرة"
+                                  title="إرسال ملاحظات المراجعة إلى واتساب المدرس مباشرة"
                                   className="h-8 px-2.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-extrabold transition-colors inline-flex items-center gap-1 cursor-pointer"
                                 >
                                   <svg className="w-3.5 h-3.5 shrink-0 text-emerald-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1590,7 +1598,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
               {/* Revision Notes Textarea */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-extrabold text-slate-800">
-                  تفاصيل التعديلات المطلوبة من المحاضر:
+                  تفاصيل التعديلات المطلوبة من المدرس:
                 </label>
                 <textarea
                   rows={4}
@@ -1604,7 +1612,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
               {/* Optional Lecturer WhatsApp Number */}
               <div className="bg-slate-50 border border-slate-200/90 rounded-xl p-3 space-y-1.5">
                 <label className="block text-[11px] sm:text-xs font-extrabold text-slate-700">
-                  رقم واتساب المحاضر <span className="font-bold text-slate-400">(اختياري — يُحفظ تلقائياً)</span>
+                  رقم واتساب المدرس <span className="font-bold text-slate-400">(اختياري — يُحفظ تلقائياً)</span>
                 </label>
                 <input
                   type="tel"

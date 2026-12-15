@@ -34,6 +34,32 @@ import {
   buildExamUnlockRequestWhatsAppUrl
 } from './examPrintEngine';
 import { SinglePageA4PreviewCard } from './SinglePageA4PreviewCard';
+import {
+  AUTO_SAVE_IDLE_MS,
+  AUTO_SAVE_MAX_WAIT_MS,
+  AUTO_SAVE_RETRY_MS,
+  normalizeExamInstructionText,
+  normalizeExamDurationText,
+  createBlankExamQuestion,
+  getInitialQuestionsFromPaper,
+  cleanExamQuestionsForSave,
+  buildDraftSnapshotKey,
+  hasDraftDiffFromPaper,
+  resolveAutoSaveStatus,
+  canAutoSavePaperToServer,
+  shouldHydrateFromServerPaper,
+  isLocalDraftApplicable,
+  loadLocalExamDraft,
+  saveLocalExamDraft,
+  clearLocalExamDraft
+} from './examDraftStorage';
+
+type AutoSaveUiState =
+  | { status: 'idle' }
+  | { status: 'local' }
+  | { status: 'saving' }
+  | { status: 'saved'; timeLabel: string }
+  | { status: 'retry' };
 
 // ============================================================================
 // QUESTION BUILDER EDITOR (SHARED BY LECTURER & ADMIN DIRECT EDIT)
@@ -46,6 +72,7 @@ interface ExamPaperEditorFormProps {
   subjectSelector?: React.ReactNode;
   periodSelector?: React.ReactNode;
   onSaveDraft: (updated: ExamPaperRecord) => Promise<void>;
+  onAutoSaveDraft?: (updated: ExamPaperRecord) => Promise<ExamPaperRecord>;
   onSubmitFinal: (updated: ExamPaperRecord) => Promise<void>;
   onApproveDirectly?: (updated: ExamPaperRecord) => Promise<void>;
   onRequestRevision?: (paper: ExamPaperRecord) => void;
@@ -63,6 +90,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   subjectSelector,
   periodSelector,
   onSaveDraft,
+  onAutoSaveDraft,
   onSubmitFinal,
   onApproveDirectly,
   onRequestRevision,
@@ -71,26 +99,34 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   onRejectEditUnlock,
   onBack
 }) => {
-  const [instructionText, setInstructionText] = useState<string>(
-    !paper.instructionText || paper.instructionText === 'أجب عن الأسئلة الآتية مستعيناً بالله تعالى:'
-      ? DEFAULT_EXAM_INSTRUCTION
-      : paper.instructionText
+  const initialLocalDraft = useMemo(() => {
+    if (isLocked) return null;
+    const saved = loadLocalExamDraft(paper.id);
+    return isLocalDraftApplicable(saved, paper) ? saved : null;
+  }, []);
+
+  const [instructionText, setInstructionText] = useState<string>(() =>
+    initialLocalDraft
+      ? normalizeExamInstructionText(initialLocalDraft.instructionText)
+      : normalizeExamInstructionText(paper.instructionText)
   );
-  const [durationText, setDurationText] = useState<string>(
-    paper.durationText || DEFAULT_EXAM_DURATION
+  const [durationText, setDurationText] = useState<string>(() =>
+    initialLocalDraft
+      ? normalizeExamDurationText(initialLocalDraft.durationText)
+      : normalizeExamDurationText(paper.durationText)
   );
   const [questions, setQuestions] = useState<ExamQuestionItem[]>(() =>
-    paper.questions && paper.questions.length > 0
-      ? paper.questions
-      : [
-          {
-            id: `Q_${Date.now()}_1`,
-            questionText: '',
-            poetryVerses: [],
-            subPoints: [],
-            subPointStyle: 'ABJAD'
-          }
-        ]
+    initialLocalDraft
+      ? getInitialQuestionsFromPaper(initialLocalDraft.questions)
+      : getInitialQuestionsFromPaper(paper.questions)
+  );
+  const [isDirty, setIsDirty] = useState<boolean>(() => Boolean(initialLocalDraft));
+  const [restoredLocalDraft, setRestoredLocalDraft] = useState<boolean>(() =>
+    Boolean(initialLocalDraft)
+  );
+  const [hasNewerServerVersion, setHasNewerServerVersion] = useState<boolean>(false);
+  const [autoSaveUi, setAutoSaveUi] = useState<AutoSaveUiState>(() =>
+    initialLocalDraft ? { status: 'local' } : { status: 'idle' }
   );
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [showPaperSettings, setShowPaperSettings] = useState<boolean>(false);
@@ -102,6 +138,37 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   const [unlockWaClicked, setUnlockWaClicked] = useState<boolean>(false);
   const wordFileInputRef = useRef<HTMLInputElement>(null);
   const wordMenuRef = useRef<HTMLDivElement>(null);
+  const hydratedPaperIdRef = useRef<string>(paper.id);
+  const lastSyncedUpdatedAtRef = useRef<string>(paper.updatedAt || '');
+  const latestServerUpdatedAtRef = useRef<string>(paper.updatedAt || '');
+  const isSavingRef = useRef<boolean>(false);
+  const isAutoSavingRef = useRef<boolean>(false);
+  const pendingDraftTimerRef = useRef<number | null>(null);
+  const autoSaveIdleTimerRef = useRef<number | null>(null);
+  const autoSaveMaxWaitTimerRef = useRef<number | null>(null);
+  const autoSaveRetryTimerRef = useRef<number | null>(null);
+  const onAutoSaveDraftRef = useRef(onAutoSaveDraft);
+  const latestLiveStateRef = useRef({
+    paper,
+    instructionText,
+    durationText,
+    questions,
+    isDirty,
+    isLocked,
+    hasNewerServerVersion
+  });
+
+  latestServerUpdatedAtRef.current = paper.updatedAt || '';
+  onAutoSaveDraftRef.current = onAutoSaveDraft;
+  latestLiveStateRef.current = {
+    paper,
+    instructionText,
+    durationText,
+    questions,
+    isDirty,
+    isLocked,
+    hasNewerServerVersion
+  };
   // Menyimpan elemen input/textarea terakhir yang aktif pada masing-masing kartu soal (soal utama, bait syi'ir, atau sub-poin)
   const activeFieldByQuestionRef = useRef<
     Record<
@@ -173,6 +240,8 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
         setInstructionText(parsed.instructionText);
       }
       setQuestions(parsed.questions);
+      setIsDirty(true);
+      setRestoredLocalDraft(false);
       showSuccess(
         `تم استيراد (${parsed.questions.length}) أسئلة من ملف Word بنجاح، وتم حذف ملاحظات وإرشادات القالب تلقائياً.`
       );
@@ -181,27 +250,332 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
     }
   };
 
+  const clearAllAutoSaveTimers = () => {
+    if (autoSaveIdleTimerRef.current !== null) {
+      window.clearTimeout(autoSaveIdleTimerRef.current);
+      autoSaveIdleTimerRef.current = null;
+    }
+    if (autoSaveMaxWaitTimerRef.current !== null) {
+      window.clearTimeout(autoSaveMaxWaitTimerRef.current);
+      autoSaveMaxWaitTimerRef.current = null;
+    }
+    if (autoSaveRetryTimerRef.current !== null) {
+      window.clearTimeout(autoSaveRetryTimerRef.current);
+      autoSaveRetryTimerRef.current = null;
+    }
+  };
+
+  const applyServerPaperToForm = (targetPaper: ExamPaperRecord, shouldClearDraft: boolean = false) => {
+    clearAllAutoSaveTimers();
+    if (pendingDraftTimerRef.current !== null) {
+      window.clearTimeout(pendingDraftTimerRef.current);
+      pendingDraftTimerRef.current = null;
+    }
+    if (shouldClearDraft) {
+      clearLocalExamDraft(targetPaper.id);
+    }
+    hydratedPaperIdRef.current = targetPaper.id;
+    lastSyncedUpdatedAtRef.current = targetPaper.updatedAt || '';
+    setInstructionText(normalizeExamInstructionText(targetPaper.instructionText));
+    setDurationText(normalizeExamDurationText(targetPaper.durationText));
+    setQuestions(getInitialQuestionsFromPaper(targetPaper.questions));
+    setIsDirty(false);
+    setRestoredLocalDraft(false);
+    setHasNewerServerVersion(false);
+    setAutoSaveUi({ status: 'idle' });
+  };
+
   useEffect(() => {
-    setInstructionText(
-      !paper.instructionText || paper.instructionText === 'أجب عن الأسئلة الآتية مستعيناً بالله تعالى:'
-        ? DEFAULT_EXAM_INSTRUCTION
-        : paper.instructionText
+    const action = shouldHydrateFromServerPaper({
+      prevPaperId: hydratedPaperIdRef.current,
+      prevServerUpdatedAt: lastSyncedUpdatedAtRef.current,
+      nextPaperId: paper.id,
+      nextServerUpdatedAt: paper.updatedAt || '',
+      isDirty,
+      isSaving: isSavingRef.current || isAutoSavingRef.current
+    });
+
+    if (action === 'IGNORE') return;
+
+    if (action === 'CONFLICT_KEEP_LOCAL') {
+      setHasNewerServerVersion(true);
+      return;
+    }
+
+    if (action === 'SWITCH_PAPER') {
+      clearAllAutoSaveTimers();
+      if (!isLocked) {
+        const localDraft = loadLocalExamDraft(paper.id);
+        if (isLocalDraftApplicable(localDraft, paper)) {
+          hydratedPaperIdRef.current = paper.id;
+          lastSyncedUpdatedAtRef.current = paper.updatedAt || '';
+          setInstructionText(normalizeExamInstructionText(localDraft.instructionText));
+          setDurationText(normalizeExamDurationText(localDraft.durationText));
+          setQuestions(getInitialQuestionsFromPaper(localDraft.questions));
+          setIsDirty(true);
+          setRestoredLocalDraft(true);
+          setHasNewerServerVersion(false);
+          setAutoSaveUi({ status: 'local' });
+          return;
+        }
+      }
+      applyServerPaperToForm(paper, false);
+      return;
+    }
+
+    if (action === 'SYNC_SERVER') {
+      applyServerPaperToForm(paper, false);
+    }
+  }, [paper.id, paper.updatedAt, isLocked, isDirty]);
+
+  // Auto-save unsaved edits to localStorage so accidental refreshes or subject switches never lose typed questions
+  useEffect(() => {
+    if (hydratedPaperIdRef.current !== paper.id || isLocked) return;
+    if (!isDirty) {
+      if (pendingDraftTimerRef.current !== null) {
+        window.clearTimeout(pendingDraftTimerRef.current);
+        pendingDraftTimerRef.current = null;
+      }
+      return;
+    }
+
+    const capturedPaperId = paper.id;
+    const capturedBaseUpdatedAt = lastSyncedUpdatedAtRef.current;
+    const capturedInstruction = instructionText;
+    const capturedDuration = durationText;
+    const capturedQuestions = questions;
+
+    if (
+      !hasDraftDiffFromPaper(
+        {
+          instructionText: capturedInstruction,
+          durationText: capturedDuration,
+          questions: capturedQuestions
+        },
+        paper
+      )
+    ) {
+      clearLocalExamDraft(capturedPaperId);
+      return;
+    }
+
+    let flushed = false;
+    const flushDraft = () => {
+      if (flushed || isSavingRef.current) return;
+      flushed = true;
+      saveLocalExamDraft({
+        paperId: capturedPaperId,
+        baseUpdatedAt: capturedBaseUpdatedAt,
+        savedAt: new Date().toISOString(),
+        instructionText: capturedInstruction,
+        durationText: capturedDuration,
+        questions: capturedQuestions
+      });
+    };
+
+    const timerId = window.setTimeout(() => {
+      pendingDraftTimerRef.current = null;
+      flushDraft();
+    }, 250);
+    pendingDraftTimerRef.current = timerId;
+
+    return () => {
+      if (pendingDraftTimerRef.current === timerId) {
+        window.clearTimeout(timerId);
+        pendingDraftTimerRef.current = null;
+        flushDraft();
+      }
+    };
+  }, [instructionText, durationText, questions, isDirty, isLocked, paper.id]);
+
+  // Layer 2: Silent, low-frequency server auto-save (25s idle or 2m max wait) for DRAFT/REVISION papers
+  const triggerServerAutoSave = async () => {
+    clearAllAutoSaveTimers();
+    const live = latestLiveStateRef.current;
+    const handler = onAutoSaveDraftRef.current;
+    const cleaned = cleanExamQuestionsForSave(live.questions);
+
+    if (
+      !canAutoSavePaperToServer({
+        isLocked: live.isLocked,
+        status: live.paper.status,
+        hasHandler: Boolean(handler),
+        isDirty: live.isDirty,
+        isManualSaving: isSavingRef.current,
+        isAutoSaving: isAutoSavingRef.current,
+        hasNewerServerVersion: live.hasNewerServerVersion,
+        cleanedQuestionCount: cleaned.length
+      })
+    ) {
+      return;
+    }
+
+    const savedInstruction = live.instructionText.trim() || DEFAULT_EXAM_INSTRUCTION;
+    const savedDuration = live.durationText.trim() || DEFAULT_EXAM_DURATION;
+
+    if (
+      !hasDraftDiffFromPaper(
+        {
+          instructionText: savedInstruction,
+          durationText: savedDuration,
+          questions: cleaned
+        },
+        live.paper
+      )
+    ) {
+      clearLocalExamDraft(live.paper.id);
+      setIsDirty(false);
+      setRestoredLocalDraft(false);
+      return;
+    }
+
+    const targetPaperId = live.paper.id;
+    const snapshotBeforeSave = buildDraftSnapshotKey({
+      instructionText: live.instructionText,
+      durationText: live.durationText,
+      questions: live.questions
+    });
+
+    isAutoSavingRef.current = true;
+    setAutoSaveUi({ status: 'saving' });
+
+    try {
+      const savedPaper = await handler!({
+        ...live.paper,
+        instructionText: savedInstruction,
+        durationText: savedDuration,
+        questions: cleaned,
+        status: resolveAutoSaveStatus(live.paper.status)
+      });
+
+      const stillSamePaper = hydratedPaperIdRef.current === targetPaperId;
+      if (!stillSamePaper) {
+        const storedDraft = loadLocalExamDraft(targetPaperId);
+        if (storedDraft && buildDraftSnapshotKey(storedDraft) === snapshotBeforeSave) {
+          clearLocalExamDraft(targetPaperId);
+        }
+        return;
+      }
+
+      lastSyncedUpdatedAtRef.current = savedPaper?.updatedAt || latestServerUpdatedAtRef.current;
+      const latestAfterSave = latestLiveStateRef.current;
+      const snapshotAfterSave = buildDraftSnapshotKey({
+        instructionText: latestAfterSave.instructionText,
+        durationText: latestAfterSave.durationText,
+        questions: latestAfterSave.questions
+      });
+      const timeLabel = new Date().toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+
+      if (snapshotAfterSave === snapshotBeforeSave) {
+        clearLocalExamDraft(targetPaperId);
+        setIsDirty(false);
+        setRestoredLocalDraft(false);
+        setHasNewerServerVersion(false);
+        setAutoSaveUi({ status: 'saved', timeLabel });
+      } else {
+        setAutoSaveUi({ status: 'saved', timeLabel });
+        autoSaveIdleTimerRef.current = window.setTimeout(() => {
+          autoSaveIdleTimerRef.current = null;
+          void triggerServerAutoSave();
+        }, AUTO_SAVE_IDLE_MS);
+      }
+    } catch {
+      if (hydratedPaperIdRef.current === targetPaperId) {
+        setAutoSaveUi({ status: 'retry' });
+        autoSaveRetryTimerRef.current = window.setTimeout(() => {
+          autoSaveRetryTimerRef.current = null;
+          void triggerServerAutoSave();
+        }, AUTO_SAVE_RETRY_MS);
+      }
+    } finally {
+      isAutoSavingRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (hydratedPaperIdRef.current !== paper.id) return;
+
+    const cleanedCount = cleanExamQuestionsForSave(questions).length;
+    const eligible = canAutoSavePaperToServer({
+      isLocked,
+      status: paper.status,
+      hasHandler: Boolean(onAutoSaveDraftRef.current),
+      isDirty,
+      isManualSaving: isSavingRef.current,
+      isAutoSaving: isAutoSavingRef.current,
+      hasNewerServerVersion,
+      cleanedQuestionCount: cleanedCount
+    });
+
+    if (!eligible) {
+      if (!isDirty || isLocked || hasNewerServerVersion) {
+        clearAllAutoSaveTimers();
+      }
+      return;
+    }
+
+    setAutoSaveUi(prev =>
+      prev.status === 'idle' || prev.status === 'saved' ? { status: 'local' } : prev
     );
-    setDurationText(paper.durationText || DEFAULT_EXAM_DURATION);
-    setQuestions(
-      paper.questions && paper.questions.length > 0
-        ? paper.questions
-        : [
-            {
-              id: `Q_${Date.now()}_1`,
-              questionText: '',
-              poetryVerses: [],
-              subPoints: [],
-              subPointStyle: 'ABJAD'
-            }
-          ]
-    );
-  }, [paper.id, paper.updatedAt]);
+
+    if (autoSaveIdleTimerRef.current !== null) {
+      window.clearTimeout(autoSaveIdleTimerRef.current);
+    }
+    autoSaveIdleTimerRef.current = window.setTimeout(() => {
+      autoSaveIdleTimerRef.current = null;
+      void triggerServerAutoSave();
+    }, AUTO_SAVE_IDLE_MS);
+
+    if (autoSaveMaxWaitTimerRef.current === null) {
+      autoSaveMaxWaitTimerRef.current = window.setTimeout(() => {
+        autoSaveMaxWaitTimerRef.current = null;
+        void triggerServerAutoSave();
+      }, AUTO_SAVE_MAX_WAIT_MS);
+    }
+  }, [
+    instructionText,
+    durationText,
+    questions,
+    isDirty,
+    isLocked,
+    hasNewerServerVersion,
+    paper.id,
+    paper.status
+  ]);
+
+  // Retry silent auto-save promptly when network connectivity returns
+  useEffect(() => {
+    const handleOnline = () => {
+      const live = latestLiveStateRef.current;
+      if (!live.isDirty || live.isLocked || !onAutoSaveDraftRef.current) return;
+      if (autoSaveRetryTimerRef.current !== null) {
+        window.clearTimeout(autoSaveRetryTimerRef.current);
+      }
+      autoSaveRetryTimerRef.current = window.setTimeout(() => {
+        autoSaveRetryTimerRef.current = null;
+        void triggerServerAutoSave();
+      }, 1500);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      clearAllAutoSaveTimers();
+    };
+  }, []);
+
+  // Warn user before closing/reloading browser tab if there are unsaved local edits
+  useEffect(() => {
+    if (!isDirty || isLocked) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty, isLocked]);
 
   // Otomatis sesuaikan tinggi kotak penulisan soal & sub-poin agar tidak pernah perlu digulir (scroll)
   const adjustTextareaHeight = (el: HTMLTextAreaElement | null, minHeightPx: number = 64) => {
@@ -234,30 +608,15 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const addQuestion = () => {
     if (isLocked) return;
-    setQuestions(prev => [
-      ...prev,
-      {
-        id: `Q_${Date.now()}_${prev.length + 1}`,
-        questionText: '',
-        poetryVerses: [],
-        subPoints: [],
-        subPointStyle: 'ABJAD'
-      }
-    ]);
+    setIsDirty(true);
+    setQuestions(prev => [...prev, createBlankExamQuestion(String(prev.length + 1))]);
   };
 
   const removeQuestion = (qIndex: number) => {
     if (isLocked) return;
+    setIsDirty(true);
     if (questions.length <= 1) {
-      setQuestions([
-        {
-          id: `Q_${Date.now()}_1`,
-          questionText: '',
-          poetryVerses: [],
-          subPoints: [],
-          subPointStyle: 'ABJAD'
-        }
-      ]);
+      setQuestions([createBlankExamQuestion('1')]);
       return;
     }
     setQuestions(prev => prev.filter((_, idx) => idx !== qIndex));
@@ -265,6 +624,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const updateQuestionText = (qIndex: number, text: string) => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev => prev.map((q, idx) => (idx === qIndex ? { ...q, questionText: text } : q)));
   };
 
@@ -464,6 +824,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const addPoetryVerse = (qIndex: number) => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev =>
       prev.map((q, idx) => {
         if (idx !== qIndex) return q;
@@ -490,6 +851,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
     value: string
   ) => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev =>
       prev.map((q, idx) => {
         if (idx !== qIndex) return q;
@@ -504,6 +866,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const removePoetryVerse = (qIndex: number, vIndex: number) => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev =>
       prev.map((q, idx) => {
         if (idx !== qIndex) return q;
@@ -517,6 +880,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const addSubPoint = (qIndex: number) => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev =>
       prev.map((q, idx) => {
         if (idx !== qIndex) return q;
@@ -530,6 +894,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const updateSubPoint = (qIndex: number, sIndex: number, value: string) => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev =>
       prev.map((q, idx) => {
         if (idx !== qIndex) return q;
@@ -542,6 +907,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const removeSubPoint = (qIndex: number, sIndex: number) => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev =>
       prev.map((q, idx) => {
         if (idx !== qIndex) return q;
@@ -555,31 +921,14 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
 
   const toggleSubPointStyle = (qIndex: number, style: 'ABJAD' | 'NUMERIC') => {
     if (isLocked) return;
+    setIsDirty(true);
     setQuestions(prev =>
       prev.map((q, idx) => (idx === qIndex ? { ...q, subPointStyle: style } : q))
     );
   };
 
   const validateHasQuestions = (): ExamQuestionItem[] | null => {
-    const cleaned = questions
-      .map(q => ({
-        ...q,
-        questionText: (q.questionText || '').trim(),
-        poetryVerses: (q.poetryVerses || [])
-          .map(v => ({
-            ...v,
-            firstHemistich: (v.firstHemistich || '').trim(),
-            secondHemistich: (v.secondHemistich || '').trim()
-          }))
-          .filter(v => v.firstHemistich.length > 0 || v.secondHemistich.length > 0),
-        subPoints: (q.subPoints || []).map(sp => (sp || '').trim()).filter(sp => sp.length > 0)
-      }))
-      .filter(
-        q =>
-          q.questionText.length > 0 ||
-          (q.poetryVerses && q.poetryVerses.length > 0) ||
-          (q.subPoints && q.subPoints.length > 0)
-      );
+    const cleaned = cleanExamQuestionsForSave(questions);
 
     if (cleaned.length === 0) {
       showError('يرجى كتابة سؤال واحد على الأقل قبل الحفظ.');
@@ -588,19 +937,50 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
     return cleaned;
   };
 
+  const finalizeSuccessfulSave = (
+    cleaned: ExamQuestionItem[],
+    savedInstruction: string,
+    savedDuration: string
+  ) => {
+    clearAllAutoSaveTimers();
+    if (pendingDraftTimerRef.current !== null) {
+      window.clearTimeout(pendingDraftTimerRef.current);
+      pendingDraftTimerRef.current = null;
+    }
+    clearLocalExamDraft(paper.id);
+    lastSyncedUpdatedAtRef.current = latestServerUpdatedAtRef.current;
+    setInstructionText(savedInstruction);
+    setDurationText(savedDuration);
+    setQuestions(cleaned);
+    setIsDirty(false);
+    setRestoredLocalDraft(false);
+    setHasNewerServerVersion(false);
+    setAutoSaveUi({ status: 'idle' });
+  };
+
   const handleSaveDraftClick = async () => {
     const cleaned = validateHasQuestions();
     if (!cleaned) return;
+    const savedInstruction = instructionText.trim() || DEFAULT_EXAM_INSTRUCTION;
+    const savedDuration = durationText.trim() || DEFAULT_EXAM_DURATION;
+    clearAllAutoSaveTimers();
+    if (pendingDraftTimerRef.current !== null) {
+      window.clearTimeout(pendingDraftTimerRef.current);
+      pendingDraftTimerRef.current = null;
+    }
+    isSavingRef.current = true;
     setIsSaving(true);
     try {
       await onSaveDraft({
         ...paper,
-        instructionText: instructionText.trim() || DEFAULT_EXAM_INSTRUCTION,
-        durationText: durationText.trim() || DEFAULT_EXAM_DURATION,
+        instructionText: savedInstruction,
+        durationText: savedDuration,
         questions: cleaned,
-        status: isAdminMode ? paper.status : 'DRAFT'
+        status: isAdminMode ? paper.status : resolveAutoSaveStatus(paper.status)
       });
+      finalizeSuccessfulSave(cleaned, savedInstruction, savedDuration);
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -618,16 +998,26 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
     );
     if (!confirmed) return;
 
+    const savedInstruction = instructionText.trim() || DEFAULT_EXAM_INSTRUCTION;
+    const savedDuration = durationText.trim() || DEFAULT_EXAM_DURATION;
+    clearAllAutoSaveTimers();
+    if (pendingDraftTimerRef.current !== null) {
+      window.clearTimeout(pendingDraftTimerRef.current);
+      pendingDraftTimerRef.current = null;
+    }
+    isSavingRef.current = true;
     setIsSaving(true);
     try {
       await onSubmitFinal({
         ...paper,
-        instructionText: instructionText.trim() || DEFAULT_EXAM_INSTRUCTION,
-        durationText: durationText.trim() || DEFAULT_EXAM_DURATION,
+        instructionText: savedInstruction,
+        durationText: savedDuration,
         questions: cleaned,
         status: 'SUBMITTED'
       });
+      finalizeSuccessfulSave(cleaned, savedInstruction, savedDuration);
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -637,18 +1027,38 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
     const cleaned = validateHasQuestions();
     if (!cleaned) return;
 
+    const savedInstruction = instructionText.trim() || DEFAULT_EXAM_INSTRUCTION;
+    const savedDuration = durationText.trim() || DEFAULT_EXAM_DURATION;
+    clearAllAutoSaveTimers();
+    if (pendingDraftTimerRef.current !== null) {
+      window.clearTimeout(pendingDraftTimerRef.current);
+      pendingDraftTimerRef.current = null;
+    }
+    isSavingRef.current = true;
     setIsSaving(true);
     try {
       await onApproveDirectly({
         ...paper,
-        instructionText: instructionText.trim() || DEFAULT_EXAM_INSTRUCTION,
-        durationText: durationText.trim() || DEFAULT_EXAM_DURATION,
+        instructionText: savedInstruction,
+        durationText: savedDuration,
         questions: cleaned,
         status: 'APPROVED'
       });
+      finalizeSuccessfulSave(cleaned, savedInstruction, savedDuration);
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
+  };
+
+  const handleReloadServerVersionClick = async () => {
+    const confirmed = await confirmAction(
+      'تحميل نسخة الخادم؟',
+      'سيتم استبدال التعديلات المحلية غير المحفوظة بالنسخة المحفوظة حالياً على الخادم.',
+      'نعم، حمّل نسخة الخادم'
+    );
+    if (!confirmed) return;
+    applyServerPaperToForm(paper, true);
   };
 
   const periodInfo = getExamPeriodArabicLabel(paper.period);
@@ -762,7 +1172,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
                       type="button"
                       onClick={() => onRequestRevision(draftPaperPreview)}
                       className="h-9 px-2.5 sm:px-3.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap flex-1 sm:flex-initial cursor-pointer"
-                      title="طلب تعديل من المحاضر مع إرسال ملاحظات المراجعة"
+                      title="طلب تعديل من المدرس مع إرسال ملاحظات المراجعة"
                     >
                       <svg className="w-3.5 h-3.5 shrink-0 text-amber-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -894,7 +1304,10 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
                 type="text"
                 disabled={isLocked}
                 value={instructionText}
-                onChange={e => setInstructionText(e.target.value)}
+                onChange={e => {
+                  setIsDirty(true);
+                  setInstructionText(e.target.value);
+                }}
                 placeholder="أجب عما يلي:"
                 className="w-full bg-transparent text-xs font-extrabold text-slate-900 focus:outline-none disabled:text-slate-500"
               />
@@ -916,7 +1329,74 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
             </div>
           </div>
         )}
+
+        {!isLocked &&
+          onAutoSaveDraft &&
+          (paper.status === 'DRAFT' || paper.status === 'REVISION') &&
+          autoSaveUi.status !== 'idle' && (
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] font-bold">
+              {autoSaveUi.status === 'saving' && (
+                <span className="text-slate-500 inline-flex items-center gap-1.5">
+                  <svg className="w-3.5 h-3.5 animate-spin text-[#064E3B] shrink-0" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z" />
+                  </svg>
+                  <span>جارٍ الحفظ التلقائي في الخادم...</span>
+                </span>
+              )}
+              {autoSaveUi.status === 'saved' && (
+                <span className="text-emerald-700 inline-flex items-center gap-1.5">
+                  <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M5 13l4 4L19 7" />
+                  </svg>
+                  <span>تم الحفظ التلقائي في الخادم ({autoSaveUi.timeLabel})</span>
+                </span>
+              )}
+              {autoSaveUi.status === 'local' && (
+                <span className="text-slate-500">
+                  محفوظة مؤقتاً في هذا الجهاز — سيُحفظ تلقائياً في الخادم بعد التوقف عن الكتابة
+                </span>
+              )}
+              {autoSaveUi.status === 'retry' && (
+                <span className="text-amber-700">
+                  محفوظة بأمان في هذا الجهاز — تعذر الوصول للخادم وسيُعاد الحفظ التلقائي قريباً
+                </span>
+              )}
+            </div>
+          )}
       </div>
+
+      {/* Restored Local Draft Notice (Non-destructive Recovery Banner) */}
+      {restoredLocalDraft && !isLocked && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-amber-950">
+          <div className="text-xs font-bold leading-relaxed">
+            تم استعادة مسودة محلية غير محفوظة على الخادم تلقائياً. يرجى الضغط على «حفظ» لحفظها في قاعدة البيانات.
+          </div>
+          <button
+            type="button"
+            onClick={handleReloadServerVersionClick}
+            className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-extrabold transition-colors shrink-0 cursor-pointer"
+          >
+            العودة لنسخة الخادم
+          </button>
+        </div>
+      )}
+
+      {/* Server Update Notice While User Has Unsaved Local Edits */}
+      {hasNewerServerVersion && !isLocked && (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-blue-950">
+          <div className="text-xs font-bold leading-relaxed">
+            وصل تحديث من الخادم لهذا المقرر، وتم الإبقاء على كتابتك الحالية حتى لا تضيع.
+          </div>
+          <button
+            type="button"
+            onClick={handleReloadServerVersionClick}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white hover:bg-blue-100 text-blue-900 text-[11px] font-extrabold transition-colors shrink-0 cursor-pointer"
+          >
+            تحميل نسخة الخادم
+          </button>
+        </div>
+      )}
 
       {/* Revision Alert Banner if Status === REVISION */}
       {paper.status === 'REVISION' && paper.revisionNotes && (
@@ -948,7 +1428,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
           <div className="min-w-0 space-y-1">
             <div className="text-xs sm:text-sm font-extrabold text-amber-950 flex items-center gap-1.5 flex-wrap">
               <span className="inline-block w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-              <span>طلب فتح قفل التعديل من المحاضر ({paper.editRequestBy || paper.lecturerName})</span>
+              <span>طلب فتح قفل التعديل من المدرس ({paper.editRequestBy || paper.lecturerName})</span>
             </div>
             {paper.editRequestReason && (
               <p className="text-xs font-bold text-amber-900 bg-white/80 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">

@@ -433,7 +433,7 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
                       <th className="py-3 px-4">المقرر</th>
                       <th className="py-3 px-4">الفصل</th>
                       <th className="py-3 px-4 text-center">الفصل الدراسي</th>
-                      <th className="py-3 px-4">المحاضر</th>
+                      <th className="py-3 px-4">المدرس</th>
                       <th className="py-3 px-4 text-center">الدرجة السابقة</th>
                       <th className="py-3 px-4 text-center">درجة التكميلي</th>
                     </tr>
@@ -559,7 +559,7 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
                 <thead>
                   <tr className="bg-slate-50/80 text-slate-500 font-bold border-b border-slate-200/70 text-[11px]">
                     <th className="py-3 px-4">المقرر الدراسي</th>
-                    <th className="py-3 px-4">المحاضر</th>
+                    <th className="py-3 px-4">المدرس</th>
                     <th className="py-3 px-4 text-center">الفصل الأول</th>
                     <th className="py-3 px-4 text-center">الفصل الثاني</th>
                     <th className="py-3 px-4 text-center bg-slate-50">المعدل النهائي</th>

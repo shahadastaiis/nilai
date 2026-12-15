@@ -99,7 +99,7 @@ export const RemidiAdminManager = ({ yearId, refreshKey, isFemaleAdmin }: { year
         
         const confirmed = await confirmAction(
             'قبول طلب تعديل التكميلي؟',
-            `هل توافق على منح المحاضر "${lecturer?.name || req.lecturerId}" إذن تعديل درجات التكميلي لمقرر "${sub?.subjectName || 'المقرر'}" (${sub?.className || ''})؟`,
+            `هل توافق على منح المدرس "${lecturer?.name || req.lecturerId}" إذن تعديل درجات التكميلي لمقرر "${sub?.subjectName || 'المقرر'}" (${sub?.className || ''})؟`,
             'قبول الطلب'
         );
 
@@ -311,8 +311,8 @@ export const RemidiAdminManager = ({ yearId, refreshKey, isFemaleAdmin }: { year
         const confirmed = await confirmAction(
             nextState ? 'فتح رصد التكميلي' : 'إغلاق رصد التكميلي',
             nextState 
-                ? 'هل تريد فتح رصد وتعديل درجات الاختبار التكميلي للمحاضرين؟' 
-                : 'هل تريد إغلاق رصد درجات التكميلي؟ لن يتمكن المحاضرون من التعديل بعدها.'
+                ? 'هل تريد فتح رصد وتعديل درجات الاختبار التكميلي للمدرسين؟' 
+                : 'هل تريد إغلاق رصد درجات التكميلي؟ لن يتمكن المدرسون من التعديل بعدها.'
         );
         if (!confirmed) return;
 
@@ -394,7 +394,7 @@ export const RemidiAdminManager = ({ yearId, refreshKey, isFemaleAdmin }: { year
                         <div className="flex items-center justify-between gap-2 mb-2">
                             <span className="text-xs font-extrabold text-gray-700 flex items-center gap-1.5">
                                 <svg className="w-4 h-4 text-emerald-700" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                                فترة رصد التكميلي (المحاضرون)
+                                فترة رصد التكميلي (المدرسون)
                             </span>
                             <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-extrabold ${settings.isInputOpen ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-gray-100 text-gray-600 border border-gray-200'}`}>
                                 {settings.isInputOpen ? 'مفتوحة' : 'مغلقة'}
@@ -402,8 +402,8 @@ export const RemidiAdminManager = ({ yearId, refreshKey, isFemaleAdmin }: { year
                         </div>
                         <p className="text-xs text-gray-500 leading-relaxed mb-4">
                             {settings.isInputOpen 
-                                ? 'يمكن للمحاضرين حالياً رصد وتعديل درجات التكميلي للطلاب المعتمدين.' 
-                                : 'رصد درجات التكميلي مقفل حالياً على المحاضرين.'}
+                                ? 'يمكن للمدرسين حالياً رصد وتعديل درجات التكميلي للطلاب المعتمدين.' 
+                                : 'رصد درجات التكميلي مقفل حالياً على المدرسين.'}
                         </p>
                     </div>
 
@@ -672,7 +672,7 @@ export const RemidiAdminManager = ({ yearId, refreshKey, isFemaleAdmin }: { year
                                 <div className="text-xs text-gray-500 flex items-center gap-3 mt-1">
                                     <span>الفصل: <strong>{selectedClassObj?.name}</strong></span>
                                     <span>•</span>
-                                    <span>المحاضر: <strong>{selectedSubjectObj.lecturerName}</strong></span>
+                                    <span>المدرس: <strong>{selectedSubjectObj.lecturerName}</strong></span>
                                     <span>•</span>
                                     <span>العدد: <strong className="text-red-600 font-mono tabular-nums">{studentsInSelectedSubject.length}</strong></span>
                                 </div>
@@ -892,7 +892,7 @@ export const RemidiAdminManager = ({ yearId, refreshKey, isFemaleAdmin }: { year
                                     </span>
                                 )}
                             </div>
-                            <p className="text-xs text-gray-500">مراجعة طلبات المحاضرين لتعديل درجات التكميلي المقفلة</p>
+                            <p className="text-xs text-gray-500">مراجعة طلبات المدرسين لتعديل درجات التكميلي المقفلة</p>
                         </div>
                     </div>
 
@@ -942,7 +942,7 @@ export const RemidiAdminManager = ({ yearId, refreshKey, isFemaleAdmin }: { year
                         <thead className="bg-gray-50 text-gray-500 font-bold border-b border-gray-100">
                             <tr>
                                 <th className="p-3 w-10 text-center">#</th>
-                                <th className="p-3">المحاضر</th>
+                                <th className="p-3">المدرس</th>
                                 <th className="p-3">المقرر والفصل</th>
                                 <th className="p-3 text-center">النوع</th>
                                 <th className="p-3 text-center">التاريخ</th>

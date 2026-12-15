@@ -238,12 +238,25 @@ export const saveExamPaper = async (paperInput: ExamPaperRecord): Promise<ExamPa
         : existing?.printedInEnvelopeAt
   });
 
+  const previousSnapshot = existing ? { ...existing } : null;
   if (existingIdx !== -1) store.examPapers[existingIdx] = enriched;
   else store.examPapers.push(enriched);
   notifyListeners();
 
-  await enqueueMutation('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(enriched)]);
-  return enriched;
+  try {
+    await enqueueMutation('SAVE_REMIDI_RECORDS', [buildSpreadsheetRowForExamPaper(enriched)]);
+    return enriched;
+  } catch (err) {
+    const rollbackIdx = store.examPapers.findIndex((p) => p.id === id);
+    if (previousSnapshot) {
+      if (rollbackIdx !== -1) store.examPapers[rollbackIdx] = previousSnapshot;
+      else store.examPapers.push(previousSnapshot);
+    } else if (rollbackIdx !== -1) {
+      store.examPapers.splice(rollbackIdx, 1);
+    }
+    notifyListeners();
+    throw err;
+  }
 };
 
 export const updateExamPaperStatus = async (

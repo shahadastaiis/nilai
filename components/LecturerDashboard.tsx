@@ -750,20 +750,20 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
     const adminPhone = resolveAdminWhatsAppNumber('GRADE', targetGender);
 
     if (!selectedSubject) {
-      const defaultText = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\nأرجو المساعدة بخصوص نظام رصد الدرجات.`;
+      const defaultText = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\nأرجو المساعدة بخصوص نظام الامتحانات والدرجات.`;
       return `https://wa.me/${adminPhone}?text=${encodeURIComponent(defaultText)}`;
     }
 
     if (activeTab === 'remidi') {
       const reasonText = requestNotes.trim() ? `\n- السبب: ${requestNotes.trim()}` : '';
-      const text = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\n\nالمحاضر: ${user.name} (${user.id})\nأرجو التكرم بالموافقة على فتح تعديل درجات التكميلي:\n- المقرر: ${selectedSubject.subjectName}\n- الفصل: ${selectedSubject.className}\n- العام الدراسي: ${currentYearConfig?.name || selectedYear}${reasonText}\n\nوجزاكم الله خيراً.`;
+      const text = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\n\nالمدرس: ${user.name} (${user.id})\nأرجو التكرم بالموافقة على فتح تعديل درجات التكميلي:\n- المقرر: ${selectedSubject.subjectName}\n- الفصل: ${selectedSubject.className}\n- العام الدراسي: ${currentYearConfig?.name || selectedYear}${reasonText}\n\nوجزاكم الله خيراً.`;
       return `https://wa.me/${adminPhone}?text=${encodeURIComponent(text)}`;
     }
 
     const semName = currentSem === 1 ? 'الفصل الأول' : 'الفصل الثاني';
     const reasonText = requestNotes.trim() ? `\n- السبب: ${requestNotes.trim()}` : '';
 
-    const text = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\n\nالمحاضر: ${user.name} (${user.id})\nأرجو التكرم بالموافقة على فتح تعديل درجات الطلاب:\n- المقرر: ${selectedSubject.subjectName}\n- الفصل: ${selectedSubject.className}\n- الفصل الدراسي: ${semName}\n- العام الدراسي: ${currentYearConfig?.name || selectedYear}${reasonText}\n\nوجزاكم الله خيراً.`;
+    const text = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي،\n\nالمدرس: ${user.name} (${user.id})\nأرجو التكرم بالموافقة على فتح تعديل درجات الطلاب:\n- المقرر: ${selectedSubject.subjectName}\n- الفصل: ${selectedSubject.className}\n- الفصل الدراسي: ${semName}\n- العام الدراسي: ${currentYearConfig?.name || selectedYear}${reasonText}\n\nوجزاكم الله خيراً.`;
 
     return `https://wa.me/${adminPhone}?text=${encodeURIComponent(text)}`;
   }, [selectedSubject, activeTab, currentSem, user.name, user.id, user.gender, currentYearConfig, selectedYear, requestNotes, dataVersion]);
@@ -789,7 +789,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
         {/* Top Row on Mobile: Title on Right + Year Dropdown & Refresh Icon on Left */}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-lg font-extrabold text-slate-900 truncate">بوابة المحاضر</h2>
+            <h2 className="text-sm sm:text-lg font-extrabold text-slate-900 truncate">بوابة المدرس</h2>
             <p className="text-slate-400 text-[10px] sm:text-xs font-bold mt-0.5 truncate">
               {portalMode === 'questions' ? 'إعداد الأسئلة (ورقة A4)' : 'رصد الدرجات الفصلية والتكميلية'}
             </p>

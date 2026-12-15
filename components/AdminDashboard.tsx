@@ -148,7 +148,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
           {effectiveMenu === 'khs' && 'السجل الأكاديمي التراكمي'}
         </h2>
         <p className="text-slate-400 font-bold text-[10px] sm:text-xs mt-0.5 truncate">
-          {isExamOnlyAdmin ? 'لوحة إدارة ومراجعة أسئلة الاختبارات' : 'لوحة التحكم الأكاديمية'}
+          {isExamOnlyAdmin ? 'لوحة إدارة ومراجعة أسئلة الاختبارات' : 'لوحة تحكم نظام الامتحانات والدرجات'}
         </p>
       </div>
 
@@ -188,7 +188,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
     if (['students', 'lecturers', 'subjects'].includes(effectiveMenu)) {
       items = [
         { id: 'students', label: 'الطلاب' },
-        { id: 'lecturers', label: 'المحاضرون' },
+        { id: 'lecturers', label: 'المدرسون' },
         { id: 'subjects', label: 'المقررات' }
       ];
     } else if (['classes', 'questions', 'remidi', 'report', 'khs'].includes(effectiveMenu)) {

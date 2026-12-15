@@ -3611,7 +3611,7 @@ function renderExamPreviewSheet(ssParam, sheetParam, reason) {
   const envelopeBadge = (paperObj && paperObj.isPrintedInEnvelope) ? ' | [في المظروف السري ✓]' : '';
   const statusText = paperObj
     ? ('حالة الأسئلة: ' + (EXAM_STATUS_ARABIC_MAP[statusCode] || statusCode) + envelopeBadge + ' | عدد الأسئلة: ' + ((paperObj.questions || []).length))
-    : 'حالة الأسئلة: لم يقم المحاضر بإدخال الأسئلة لهذا المقرر بعد';
+    : 'حالة الأسئلة: لم يقم المدرس بإدخال الأسئلة لهذا المقرر بعد';
   const statusBg = !paperObj
     ? '#FEF2F2'
     : statusCode === 'APPROVED'

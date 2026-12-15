@@ -70,7 +70,7 @@ const Layout: React.FC<LayoutProps> = ({
           </div>
           {!sidebarCollapsed && (
             <div className="overflow-hidden">
-              <h1 className="text-sm font-extrabold text-slate-900 tracking-tight leading-snug truncate">النظام الأكاديمي</h1>
+              <h1 className="text-sm font-extrabold text-slate-900 tracking-tight leading-snug truncate">نظام الامتحانات والدرجات</h1>
               <p className="text-[11px] text-emerald-700 font-bold truncate">جامعة الإمام الشافعي</p>
             </div>
           )}
@@ -116,7 +116,7 @@ const Layout: React.FC<LayoutProps> = ({
             {!sidebarCollapsed && (
               <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-100 text-xs space-y-1">
                 <p className="font-bold text-[#064E3B]">{getRoleLabel()}</p>
-                <p className="text-slate-500 text-[11px] leading-relaxed">البوابة الأكاديمية الإلكترونية لمتابعة المقررات والدرجات.</p>
+                <p className="text-slate-500 text-[11px] leading-relaxed">البوابة الإلكترونية لنظام الامتحانات والدرجات.</p>
               </div>
             )}
           </div>
@@ -229,7 +229,7 @@ const Layout: React.FC<LayoutProps> = ({
                   <img src={logoUrl} alt="شعار الجامعة" referrerPolicy="no-referrer" className="w-full h-full object-contain" />
                 </div>
                 <div>
-                  <h2 className="text-xs font-extrabold text-slate-900">النظام الأكاديمي</h2>
+                  <h2 className="text-xs font-extrabold text-slate-900">نظام الامتحانات والدرجات</h2>
                   <p className="text-[10px] text-emerald-700 font-bold">{getRoleLabel()}</p>
                 </div>
               </div>

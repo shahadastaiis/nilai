@@ -58,10 +58,10 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
         {/* Center Editorial Headline */}
         <div className="relative z-10 my-auto max-w-lg space-y-5">
           <h1 className="text-4xl xl:text-5xl font-extrabold leading-tight tracking-tight">
-            نظام إدارة الشؤون الأكاديمية والدرجات
+            نظام الامتحانات والدرجات
           </h1>
           <p className="text-base text-emerald-100/85 font-normal leading-relaxed">
-            منصة رقمية متكاملة لرصد الدرجات الفصلية، إدارة الاختبارات التكميلية، وإصدار السجلات الأكاديمية بدقة وموثوقية عالية.
+            منصة رقمية متكاملة لإعداد ومراجعة أسئلة الامتحانات، رصد الدرجات الفصلية، وإدارة الاختبارات التكميلية وإصدار السجلات بدقة وموثوقية عالية.
           </p>
 
           <div className="grid grid-cols-3 gap-4 pt-6 border-t border-white/10">
@@ -83,7 +83,7 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
         {/* Footer */}
         <div className="relative z-10 text-xs text-emerald-200/70 font-medium flex items-center justify-between">
           <span>جميع الحقوق محفوظة © جامعة الإمام الشافعي</span>
-          <span>النظام الأكاديمي الموحد</span>
+          <span>نظام الامتحانات والدرجات</span>
         </div>
       </div>
 
@@ -190,7 +190,7 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
           </form>
 
           <div className="mt-8 text-center border-t border-slate-100 pt-5">
-            <p className="text-[11px] text-slate-400 font-bold">جامعة الإمام الشافعي</p>
+            <p className="text-[11px] text-slate-400 font-bold">نظام الامتحانات والدرجات · جامعة الإمام الشافعي</p>
           </div>
         </div>
       </div>

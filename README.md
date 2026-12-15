@@ -1,4 +1,4 @@
-# SIAKAD STAI Imam Syafi'i (النظام الأكاديمي - جامعة الإمام الشافعي)
+# SIAKAD STAI Imam Syafi'i (نظام الامتحانات والدرجات - جامعة الإمام الشافعي)
 
 Sistem Informasi Akademik terpadu (RTL Bahasa Arab) untuk manajemen mahasiswa, dosen, mata kuliah, input & publikasi nilai, ujian susulan/remidi (التكميلي), manajemen & cetak A4 soal ujian (الأسئلة), KHS PDF, dan pengaturan kontak WhatsApp admin.
 

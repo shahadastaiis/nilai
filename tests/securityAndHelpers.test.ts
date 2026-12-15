@@ -14,6 +14,14 @@ import {
 import { resolveAdminWhatsAppNumber } from '../services/remidiService';
 import { store, resetStore } from '../services/store';
 import { Role } from '../types';
+import {
+  shouldHydrateFromServerPaper,
+  isLocalDraftApplicable,
+  hasDraftDiffFromPaper,
+  canAutoSavePaperToServer,
+  resolveAutoSaveStatus,
+  cleanExamQuestionsForSave
+} from '../components/exam/examDraftStorage';
 
 describe('Explicit Role & RBAC Helpers (Zero Substring Privilege Escalation)', () => {
   it('never escalates a student named "Putri" or with ID containing "adminsoal"', () => {
@@ -134,3 +142,131 @@ describe('Exam Lock, Gender Normalization & WhatsApp Routing', () => {
     expect(normalizeGender('L')).toBe('MALE');
   });
 });
+
+describe('Exam Editor Sync Guard & Local Draft Recovery (No Mid-Typing Reset)', () => {
+  it('ignores background sync ticks for brand-new unsaved exam papers (empty updatedAt)', () => {
+    expect(
+      shouldHydrateFromServerPaper({
+        prevPaperId: 'EP_1',
+        prevServerUpdatedAt: '',
+        nextPaperId: 'EP_1',
+        nextServerUpdatedAt: '',
+        isDirty: true,
+        isSaving: false
+      })
+    ).toBe('IGNORE');
+  });
+
+  it('keeps local edits intact instead of wiping when server updates while lecturer is typing', () => {
+    expect(
+      shouldHydrateFromServerPaper({
+        prevPaperId: 'EP_1',
+        prevServerUpdatedAt: '2026-12-14T01:00:00.000Z',
+        nextPaperId: 'EP_1',
+        nextServerUpdatedAt: '2026-12-14T01:05:00.000Z',
+        isDirty: true,
+        isSaving: false
+      })
+    ).toBe('CONFLICT_KEEP_LOCAL');
+  });
+
+  it('syncs server changes cleanly only when the editor has no unsaved local edits', () => {
+    expect(
+      shouldHydrateFromServerPaper({
+        prevPaperId: 'EP_1',
+        prevServerUpdatedAt: '2026-12-14T01:00:00.000Z',
+        nextPaperId: 'EP_1',
+        nextServerUpdatedAt: '2026-12-14T01:05:00.000Z',
+        isDirty: false,
+        isSaving: false
+      })
+    ).toBe('SYNC_SERVER');
+  });
+
+  it('hydrates when switching to a different subject or exam period', () => {
+    expect(
+      shouldHydrateFromServerPaper({
+        prevPaperId: 'EP_1',
+        prevServerUpdatedAt: '2026-12-14T01:00:00.000Z',
+        nextPaperId: 'EP_2',
+        nextServerUpdatedAt: '',
+        isDirty: true,
+        isSaving: false
+      })
+    ).toBe('SWITCH_PAPER');
+  });
+
+  it('restores newer local drafts and ignores stale or identical ones', () => {
+    const serverPaper = {
+      id: 'EP_1',
+      updatedAt: '2026-12-14T01:00:00.000Z',
+      instructionText: 'أجب عما يلي:',
+      durationText: '90 دقيقة',
+      questions: [
+        { id: 'Q1', questionText: 'السؤال القديم', poetryVerses: [], subPoints: [] }
+      ]
+    };
+
+    const freshDraft = {
+      paperId: 'EP_1',
+      baseUpdatedAt: '2026-12-14T01:00:00.000Z',
+      savedAt: '2026-12-14T01:02:00.000Z',
+      instructionText: 'أجب عما يلي:',
+      durationText: '90 دقيقة',
+      questions: [
+        { id: 'Q1', questionText: 'السؤال المعدل محلياً', poetryVerses: [], subPoints: [] }
+      ]
+    };
+
+    const staleDraft = {
+      ...freshDraft,
+      baseUpdatedAt: '2026-12-14T00:30:00.000Z',
+      savedAt: '2026-12-14T00:45:00.000Z'
+    };
+
+    const identicalDraft = {
+      ...freshDraft,
+      questions: serverPaper.questions
+    };
+
+    expect(hasDraftDiffFromPaper(freshDraft, serverPaper)).toBe(true);
+    expect(isLocalDraftApplicable(freshDraft, serverPaper)).toBe(true);
+    expect(isLocalDraftApplicable(staleDraft, serverPaper)).toBe(false);
+    expect(isLocalDraftApplicable(identicalDraft, serverPaper)).toBe(false);
+  });
+
+  it('only allows Layer 2 server auto-save for unlocked DRAFT or REVISION papers with content', () => {
+    const base = {
+      isLocked: false,
+      status: 'DRAFT' as const,
+      hasHandler: true,
+      isDirty: true,
+      isManualSaving: false,
+      isAutoSaving: false,
+      hasNewerServerVersion: false,
+      cleanedQuestionCount: 1
+    };
+
+    expect(canAutoSavePaperToServer(base)).toBe(true);
+    expect(canAutoSavePaperToServer({ ...base, status: 'REVISION' })).toBe(true);
+    expect(canAutoSavePaperToServer({ ...base, status: 'SUBMITTED' })).toBe(false);
+    expect(canAutoSavePaperToServer({ ...base, status: 'APPROVED' })).toBe(false);
+    expect(canAutoSavePaperToServer({ ...base, isLocked: true })).toBe(false);
+    expect(canAutoSavePaperToServer({ ...base, hasNewerServerVersion: true })).toBe(false);
+    expect(canAutoSavePaperToServer({ ...base, cleanedQuestionCount: 0 })).toBe(false);
+  });
+
+  it('preserves REVISION status on draft/auto-save and filters blank questions cleanly', () => {
+    expect(resolveAutoSaveStatus('REVISION')).toBe('REVISION');
+    expect(resolveAutoSaveStatus('DRAFT')).toBe('DRAFT');
+
+    const cleaned = cleanExamQuestionsForSave([
+      { id: 'Q1', questionText: '  السؤال الأول  ', poetryVerses: [], subPoints: [' أ ', '  '] },
+      { id: 'Q2', questionText: '   ', poetryVerses: [], subPoints: [] }
+    ]);
+    expect(cleaned).toHaveLength(1);
+    expect(cleaned[0].questionText).toBe('السؤال الأول');
+    expect(cleaned[0].subPoints).toEqual(['أ']);
+  });
+});
+

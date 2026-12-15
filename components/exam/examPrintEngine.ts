@@ -1485,7 +1485,7 @@ export const buildRevisionWhatsAppUrl = (
     `بعد مراجعة رئيس لجنة الاختبارات، توجد ملاحظات تعديل على الأسئلة:`,
     `${cleanNotes}`,
     ``,
-    `تم فتح قفل التعديل في النظام (SIAKAD). نرجو منكم التكرم بإجراء التعديل وإعادة إرسال الأسئلة النهائية. جزاكم الله خيراً.`
+    `تم فتح قفل التعديل في نظام الامتحانات والدرجات. نرجو منكم التكرم بإجراء التعديل وإعادة إرسال الأسئلة النهائية. جزاكم الله خيراً.`
   ];
 
   const encodedText = encodeURIComponent(messageLines.join('\n'));
@@ -1514,7 +1514,7 @@ export const buildExamUnlockRequestWhatsAppUrl = (
     `السلام عليكم ورحمة الله وبركاته`,
     `إلى المكرم مسؤول لجنة الاختبارات والأسئلة بجامعة الإمام الشافعي،`,
     ``,
-    `المحاضر: ${lecturerName || paper.lecturerName}`,
+    `المدرس: ${lecturerName || paper.lecturerName}`,
     `أرجو التكرم بالموافقة على فتح قفل تعديل أسئلة الاختبار النهائية:`,
     `• المقرر: ${paper.subjectName}`,
     `• الفصل: ${paper.className} (${genderLabel})`,

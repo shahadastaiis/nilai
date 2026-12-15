@@ -815,7 +815,7 @@ export const KhsManager = ({
                                         <tr>
                                             <th className="py-2.5 px-3 w-10 text-center">#</th>
                                             <th className="py-2.5 px-3.5">المقرر</th>
-                                            <th className="py-2.5 px-3 hidden sm:table-cell">المحاضر</th>
+                                            <th className="py-2.5 px-3 hidden sm:table-cell">المدرس</th>
                                             <th className="py-2.5 px-2.5 text-center w-16 sm:w-20">ف 1</th>
                                             <th className="py-2.5 px-2.5 text-center w-16 sm:w-20">ف 2</th>
                                             <th className="py-2.5 px-2.5 text-center w-20 sm:w-24 bg-emerald-50/50 text-[#064E3B]">المعدل</th>

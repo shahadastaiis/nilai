@@ -100,7 +100,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
       instructionText: settings.defaultInstructionText || DEFAULT_EXAM_INSTRUCTION,
       durationText: settings.defaultDurationText || DEFAULT_EXAM_DURATION,
       questions: [],
-      updatedAt: new Date().toISOString()
+      updatedAt: ''
     };
   }, [activeSubject, selectedYearId, selectedPeriod, user.id, user.name, dataVersion]);
 
@@ -117,8 +117,20 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
   }, [currentPaper, periodInputOpen]);
 
   const handleLecturerSaveDraft = async (updated: ExamPaperRecord) => {
-    await saveExamPaper({ ...updated, status: 'DRAFT' });
+    await saveExamPaper({
+      ...updated,
+      status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT'
+    });
     showSuccess('تم حفظ مسودة الأسئلة بنجاح (يمكنك تعديلها في أي وقت قبل الإرسال النهائي).');
+  };
+
+  const handleLecturerAutoSaveDraft = async (
+    updated: ExamPaperRecord
+  ): Promise<ExamPaperRecord> => {
+    return saveExamPaper({
+      ...updated,
+      status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT'
+    });
   };
 
   const handleLecturerSubmitFinal = async (updated: ExamPaperRecord) => {
@@ -240,6 +252,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
         subjectSelector={subjectSelectorNode}
         periodSelector={periodSelectorNode}
         onSaveDraft={handleLecturerSaveDraft}
+        onAutoSaveDraft={handleLecturerAutoSaveDraft}
         onSubmitFinal={handleLecturerSubmitFinal}
         onRequestEditUnlock={handleLecturerRequestEditUnlock}
       />

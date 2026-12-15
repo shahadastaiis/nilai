@@ -151,7 +151,7 @@ export const syncAndGetRemidiCandidates = (
 
       const subjectName = mSub?.name || 'مقرر دراسي';
       const subjectCode = mSub?.id || cs.masterSubjectId;
-      const lecturerName = lecturer?.name || 'المحاضر';
+      const lecturerName = lecturer?.name || 'المدرس';
 
       const id1 = `REM_${yearId}_${cs.id}_${enr.studentId}_1`;
       const prev1 = existingRecordMap.get(id1);

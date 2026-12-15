@@ -32,13 +32,22 @@ return array(
 
     // Daftar origin domain resmi yang diizinkan memanggil API (JANGAN gunakan '*')
     'ALLOWED_ORIGINS' => array(
-        'https://nilai.stai-imamsyafii.ac.id',
-        'https://www.nilai.stai-imamsyafii.ac.id',
+        'https://e-imtihan.staiis.ac.id',
+        'https://www.e-imtihan.staiis.ac.id',
     ),
 
-    // Durasi cache lokal cPanel (detik) sebelum penyegaran latar dari Google Sheets
+    // Durasi cache lokal cPanel (detik) saat mode 'sheets'
     'CACHE_MAX_AGE_SECONDS' => 15,
 
     // Durasi sesi login (detik) — default 12 jam (43200 detik)
     'SESSION_TTL_SECONDS' => 43200,
+
+    // Konfigurasi Database Utama MySQL cPanel (Plan B: MySQL utama + Backup 1 arah ke Google Sheets)
+    // Gunakan 'sheets' selama uji coba awal; ubah ke 'mysql' setelah migrasi awal terverifikasi cocok.
+    'STORAGE_DRIVER' => 'sheets',
+    'DB_HOST' => 'localhost',
+    'DB_PORT' => 3306,
+    'DB_NAME' => 'staiimam_eimtihan',
+    'DB_USER' => 'staiimam_eimtihan',
+    'DB_PASS' => 'GANTI_DENGAN_PASSWORD_MYSQL_ANDA',
 );

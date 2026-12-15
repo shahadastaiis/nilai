@@ -85,8 +85,8 @@ export const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { ye
         const actionTitle = nextVal ? `فتح رصد ${semName}` : `إغلاق رصد ${semName}`;
         const actionText = nextVal 
             ? (report && report.inputtedSubjectsCount > 0
-                ? `هل تريد إعادة فتح ${semName}؟ بما أن الدرجات قد رُصدت مسبقاً، فسيتمكن المحاضرون من تعديل الدرجات فقط عبر تقديم طلب تعديل للإدارة.`
-                : `هل تريد فتح رصد الدرجات لـ ${semName} ليتمكن المحاضرون من إدخال الدرجات؟`)
+                ? `هل تريد إعادة فتح ${semName}؟ بما أن الدرجات قد رُصدت مسبقاً، فسيتمكن المدرسون من تعديل الدرجات فقط عبر تقديم طلب تعديل للإدارة.`
+                : `هل تريد فتح رصد الدرجات لـ ${semName} ليتمكن المدرسون من إدخال الدرجات؟`)
             : (report && !report.isComplete && report.missingSubjectsCount > 0
                 ? `لا يزال هناك (${report.missingSubjectsCount}) مقرر دراسي لم يكتمل رصده بعد. هل تريد إغلاق رصد الدرجات لـ ${semName} على أي حال؟`
                 : `هل تريد إغلاق رصد الدرجات لـ ${semName}؟`);
@@ -148,7 +148,7 @@ export const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { ye
         
         const confirmed = await confirmAction(
             'قبول طلب التعديل؟',
-            `هل توافق على فتح تعديل درجات مقرر "${sub?.subjectName || ''}" للمحاضر "${lecturer?.name || req.lecturerId}"؟`,
+            `هل توافق على فتح تعديل درجات مقرر "${sub?.subjectName || ''}" للمدرس "${lecturer?.name || req.lecturerId}"؟`,
             'قبول'
         );
 
@@ -244,7 +244,7 @@ export const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { ye
                             </span>
                         </div>
                         <p className="text-xs text-slate-500 mb-2">
-                            {year.isSem1Active ? 'الرصد متاح للمحاضرين' : 'الرصد مقفل حالياً'}
+                            {year.isSem1Active ? 'الرصد متاح للمدرسين' : 'الرصد مقفل حالياً'}
                         </p>
                         {sem1Report && (
                             <div className={`mb-3.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-between ${
@@ -289,7 +289,7 @@ export const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { ye
                             </span>
                         </div>
                         <p className="text-xs text-slate-500 mb-2">
-                            {year.isSem2Active ? 'الرصد متاح للمحاضرين' : 'الرصد مقفل حالياً'}
+                            {year.isSem2Active ? 'الرصد متاح للمدرسين' : 'الرصد مقفل حالياً'}
                         </p>
                         {sem2Report && (
                             <div className={`mb-3.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-between ${
@@ -448,7 +448,7 @@ export const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { ye
                                     تنبيه: يوجد ({activeReport.missingSubjectsCount}) مقرر دراسي لم يتم إدخال درجاته في {activeCompletenessSem === 1 ? 'الفصل الأول' : 'الفصل الثاني'}!
                                 </span>
                                 <span className="text-[11px] text-amber-800 block mt-0.5">
-                                    فيما يلي قائمة المقررات غير المرصودة وأسماء المحاضرين مصنفة في أعمدة حسب كل فصل دراسي:
+                                    فيما يلي قائمة المقررات غير المرصودة وأسماء المدرسين مصنفة في أعمدة حسب كل فصل دراسي:
                                 </span>
                             </div>
                         </div>
@@ -547,7 +547,7 @@ export const GradeSettingsManager = ({ yearId, refreshKey, isFemaleAdmin }: { ye
                         <thead className="bg-slate-50/80 text-slate-500 font-extrabold border-b border-slate-200/70">
                             <tr>
                                 <th className="p-3 w-10 text-center">#</th>
-                                <th className="p-3">المحاضر</th>
+                                <th className="p-3">المدرس</th>
                                 <th className="p-3">المقرر والفصل</th>
                                 <th className="p-3 text-center">النطاق</th>
                                 <th className="p-3 text-center">التاريخ</th>

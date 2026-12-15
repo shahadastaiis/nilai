@@ -52,9 +52,38 @@ $ALLOWED_ORIGINS = isset($config['ALLOWED_ORIGINS']) && is_array($config['ALLOWE
     : array('https://nilai.stai-imamsyafii.ac.id', 'https://www.nilai.stai-imamsyafii.ac.id');
 $CACHE_MAX_AGE_SECONDS = isset($config['CACHE_MAX_AGE_SECONDS']) ? max(5, intval($config['CACHE_MAX_AGE_SECONDS'])) : 15;
 $SESSION_TTL_SECONDS = isset($config['SESSION_TTL_SECONDS']) ? max(1800, intval($config['SESSION_TTL_SECONDS'])) : 43200;
+$STORAGE_DRIVER = isset($config['STORAGE_DRIVER']) ? strtolower(trim((string)$config['STORAGE_DRIVER'])) : 'sheets';
+$USE_MYSQL = ($STORAGE_DRIVER === 'mysql');
 
 $CACHE_FILE = $PRIVATE_DIR . DIRECTORY_SEPARATOR . 'cache.json';
 $RATE_LIMIT_DIR = $PRIVATE_DIR . DIRECTORY_SEPARATOR . 'ratelimit';
+$SYNC_LOCK_FILE = $PRIVATE_DIR . DIRECTORY_SEPARATOR . 'sync-sheets.lock';
+
+$mysqlModulePath = __DIR__ . DIRECTORY_SEPARATOR . 'mysql-storage.php';
+if (is_file($mysqlModulePath)) {
+    require_once $mysqlModulePath;
+}
+
+$MYSQL_PDO_SINGLETON = null;
+function get_mysql_pdo() {
+    global $MYSQL_PDO_SINGLETON, $config;
+    if ($MYSQL_PDO_SINGLETON instanceof PDO) {
+        return $MYSQL_PDO_SINGLETON;
+    }
+    if (!function_exists('siakad_mysql_connect')) {
+        http_response_code(503);
+        echo json_encode(array('success' => false, 'code' => 'MYSQL_MODULE_MISSING', 'message' => 'Modul mysql-storage.php tidak ditemukan di server.'), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    try {
+        $MYSQL_PDO_SINGLETON = siakad_mysql_connect($config);
+        return $MYSQL_PDO_SINGLETON;
+    } catch (Throwable $e) {
+        http_response_code(503);
+        echo json_encode(array('success' => false, 'code' => 'DB_CONNECTION_ERROR', 'message' => 'Gagal terhubung ke database MySQL server. Hubungi administrator.'), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+}
 
 // Hapus sisa file cache lama di public_html jika masih tertinggal dari versi lama
 $legacyCache = __DIR__ . DIRECTORY_SEPARATOR . '.siakad_cache_store.json';
@@ -905,9 +934,30 @@ function filter_dataset_for_actor($fullData, $actor) {
 /**
  * Memverifikasi sesi aktif + menyinkronkan ulang terhadap tabel users (deteksi password berubah / akun dinonaktifkan).
  */
-function resolve_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret) {
+function resolve_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret, $loadDataset = true) {
+    global $USE_MYSQL;
     $session = parse_session_cookie($sessionSecret);
     if (!$session) return null;
+
+    if ($USE_MYSQL) {
+        $pdo = get_mysql_pdo();
+        $rawUser = siakad_mysql_find_user($pdo, $session['uid']);
+        if (!$rawUser) return null;
+
+        $status = strtoupper(trim((string)(isset($rawUser['status']) ? $rawUser['status'] : 'ACTIVE')));
+        if ($status !== 'ACTIVE') return null;
+
+        $currentFp = compute_password_fingerprint(isset($rawUser['password']) ? $rawUser['password'] : '', $sessionSecret);
+        if (!isset($session['v']) || !hash_equals($currentFp, (string)$session['v'])) {
+            return null;
+        }
+
+        return array(
+            'actor' => sanitize_user_record($rawUser),
+            'rawUser' => $rawUser,
+            'dataset' => $loadDataset ? siakad_mysql_read_all_dataset($pdo) : array(),
+        );
+    }
 
     $bundle = get_dataset_for_internal_use($gasUrl, $apiSecret, $cacheFile, $maxAge, false, true);
     if (!$bundle || !isset($bundle['data'])) return null;
@@ -937,8 +987,8 @@ function resolve_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $
     );
 }
 
-function require_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret, $allowMustChangePassword = false) {
-    $resolved = resolve_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret);
+function require_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret, $allowMustChangePassword = false, $loadDataset = true) {
+    $resolved = resolve_authenticated_actor($gasUrl, $apiSecret, $cacheFile, $maxAge, $sessionSecret, $loadDataset);
     if (!$resolved) {
         clear_session_cookie();
         http_response_code(401);
@@ -971,13 +1021,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 
     // 1. PING (tanpa membuka data sensitif)
     if ($action === 'PING') {
-        echo json_encode(array('ok' => true, 'engine' => 'cpanel-secure-gateway'));
+        echo json_encode(array('ok' => true, 'engine' => $USE_MYSQL ? 'cpanel-mysql-gateway' : 'cpanel-secure-gateway'));
         exit;
     }
 
     // 2. SESSION (pemeriksaan sesi login saat browser dibuka)
     if ($action === 'SESSION') {
-        $resolved = resolve_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET);
+        $resolved = resolve_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET, false);
         if (!$resolved) {
             echo json_encode(array('authenticated' => false, 'user' => null), JSON_UNESCAPED_UNICODE);
             exit;
@@ -987,11 +1037,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     }
 
     // Seluruh endpoint GET lainnya WAJIB sudah login & bebas mustChangePassword!
-    $auth = require_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET, false);
+    $needDatasetForGet = !($USE_MYSQL && $action === 'METADATA');
+    $auth = require_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET, false, $needDatasetForGet);
     $actor = $auth['actor'];
 
-    // 3. GET_ALL (disaring penuh per peran SEBELUM dikirim, termasuk dari cache)
+    // 3. GET_ALL (disaring penuh per peran SEBELUM dikirim, termasuk dari cache/MySQL)
     if ($action === 'GET_ALL') {
+        if ($USE_MYSQL) {
+            $filtered = filter_dataset_for_actor($auth['dataset'], $actor);
+            $filtered['_cached'] = false;
+            echo json_encode($filtered, JSON_UNESCAPED_UNICODE);
+            exit;
+        }
         $bundle = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $force, $fast);
         if (!$bundle || !isset($bundle['data'])) {
             http_response_code(502);
@@ -1006,6 +1063,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 
     // 4. METADATA (hanya timestamp pembaruan tabel yang relevan bagi peran)
     if ($action === 'METADATA') {
+        if ($USE_MYSQL) {
+            $pdo = get_mysql_pdo();
+            $meta = siakad_mysql_read_metadata($pdo);
+            if ($actor['role'] === 'STUDENT') {
+                unset($meta['exam_papers'], $meta['grade_edit_requests'], $meta['admin_whatsapp']);
+            }
+            echo json_encode(array('metadata' => $meta), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
         $url = build_gas_get_url($GAS_URL, $API_SECRET, array('action' => 'METADATA', 'force' => '1'));
         $raw = request_gas($url, 'GET', null, 15);
         $meta = array();
@@ -1040,6 +1106,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         }
         if ($actor['role'] === 'STUDENT' && in_array($entity, array('grade_edit_requests', 'admin_whatsapp'), true)) {
             echo json_encode(array($entity => array()), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        if ($USE_MYSQL) {
+            $filtered = filter_dataset_for_actor($auth['dataset'], $actor);
+            echo json_encode(array($entity => isset($filtered[$entity]) ? $filtered[$entity] : array()), JSON_UNESCAPED_UNICODE);
             exit;
         }
         if ($force) {
@@ -1079,6 +1150,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             http_response_code(403);
             echo json_encode(array('success' => false, 'message' => 'Akses ditolak untuk mencetak KHS mahasiswa ini.'), JSON_UNESCAPED_UNICODE);
             exit;
+        }
+        if ($USE_MYSQL) {
+            siakad_mysql_process_sync_queue(get_mysql_pdo(), $GAS_URL, $API_SECRET, $SYNC_LOCK_FILE, 15, 12);
         }
         $url = build_gas_get_url($GAS_URL, $API_SECRET, array(
             'action' => 'GENERATE_PDF',
@@ -1124,6 +1198,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             http_response_code(403);
             echo json_encode(array('success' => false, 'message' => 'Akses ditolak untuk mencetak rekap mata kuliah ini.'), JSON_UNESCAPED_UNICODE);
             exit;
+        }
+        if ($USE_MYSQL) {
+            siakad_mysql_process_sync_queue(get_mysql_pdo(), $GAS_URL, $API_SECRET, $SYNC_LOCK_FILE, 15, 12);
         }
         $url = build_gas_get_url($GAS_URL, $API_SECRET, array(
             'action' => 'GENERATE_LECTURER_PDF',
@@ -1183,6 +1260,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             http_response_code(403);
             echo json_encode(array('success' => false, 'message' => 'Akses ditolak untuk naskah soal ini.'), JSON_UNESCAPED_UNICODE);
             exit;
+        }
+        if ($USE_MYSQL) {
+            siakad_mysql_process_sync_queue(get_mysql_pdo(), $GAS_URL, $API_SECRET, $SYNC_LOCK_FILE, 15, 12);
         }
         $url = build_gas_get_url($GAS_URL, $API_SECRET, array(
             'action' => 'GENERATE_EXAM_PDF',
@@ -1268,20 +1348,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
-        $bundle = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
-        if (!$bundle || !isset($bundle['data'])) {
-            http_response_code(502);
-            echo json_encode(array('success' => false, 'message' => 'تعذر الاتصال بخادم البيانات. يرجى المحاولة لاحقاً.'), JSON_UNESCAPED_UNICODE);
-            exit;
-        }
+        $rawUser = null;
+        if ($USE_MYSQL) {
+            $rawUser = siakad_mysql_find_user(get_mysql_pdo(), $loginId);
+        } else {
+            $bundle = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
+            if (!$bundle || !isset($bundle['data'])) {
+                http_response_code(502);
+                echo json_encode(array('success' => false, 'message' => 'تعذر الاتصال بخادم البيانات. يرجى المحاولة لاحقاً.'), JSON_UNESCAPED_UNICODE);
+                exit;
+            }
 
-        $rawUser = find_raw_user_by_id($bundle['data'], $loginId);
-        if (!$rawUser) {
-            // Segarkan users sekali dari GAS jika akun baru saja ditambahkan
-            fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, 'users');
-            $bundle2 = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
-            if ($bundle2 && isset($bundle2['data'])) {
-                $rawUser = find_raw_user_by_id($bundle2['data'], $loginId);
+            $rawUser = find_raw_user_by_id($bundle['data'], $loginId);
+            if (!$rawUser) {
+                // Segarkan users sekali dari GAS jika akun baru saja ditambahkan
+                fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, 'users');
+                $bundle2 = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
+                if ($bundle2 && isset($bundle2['data'])) {
+                    $rawUser = find_raw_user_by_id($bundle2['data'], $loginId);
+                }
             }
         }
 
@@ -1382,6 +1467,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
             $hashed = password_hash($cleanNew, PASSWORD_DEFAULT);
+            if ($USE_MYSQL) {
+                try {
+                    $myRes = siakad_mysql_apply_mutation(
+                        get_mysql_pdo(),
+                        'CHANGE_PASSWORD',
+                        array(
+                            'id' => $targetSan['id'],
+                            'password' => $hashed,
+                            'mustChangePassword' => true
+                        ),
+                        $actor
+                    );
+                    if (empty($myRes['success'])) {
+                        http_response_code(500);
+                        echo json_encode(array('success' => false, 'message' => 'Gagal menyimpan password baru ke MySQL.'));
+                        exit;
+                    }
+                    echo json_encode(array('success' => true));
+                    exit;
+                } catch (Throwable $e) {
+                    http_response_code(500);
+                    echo json_encode(array('success' => false, 'message' => 'Gagal menyimpan password baru ke database.'));
+                    exit;
+                }
+            }
             $gasPayload = array(
                 'apiSecret' => $API_SECRET,
                 '_actor' => $actor,
@@ -1435,25 +1545,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $hashed = password_hash(trim($newPassword), PASSWORD_DEFAULT);
-        $gasPayload = array(
-            'apiSecret' => $API_SECRET,
-            '_actor' => $actor,
-            'action' => 'CHANGE_PASSWORD',
-            'payload' => array(
-                'id' => $actor['id'],
-                'password' => $hashed,
-                'mustChangePassword' => false
-            )
-        );
-        $gasResRaw = request_gas($GAS_URL, 'POST', json_encode($gasPayload, JSON_UNESCAPED_UNICODE), 30);
-        $gasRes = @json_decode((string)$gasResRaw, true);
-        if (!is_array($gasRes) || empty($gasRes['success'])) {
-            http_response_code(502);
-            echo json_encode(array('success' => false, 'message' => 'فشل حفظ كلمة المرور الجديدة على الخادم.'), JSON_UNESCAPED_UNICODE);
-            exit;
+        if ($USE_MYSQL) {
+            try {
+                $myRes = siakad_mysql_apply_mutation(
+                    get_mysql_pdo(),
+                    'CHANGE_PASSWORD',
+                    array(
+                        'id' => $actor['id'],
+                        'password' => $hashed,
+                        'mustChangePassword' => false
+                    ),
+                    $actor
+                );
+                if (empty($myRes['success'])) {
+                    http_response_code(500);
+                    echo json_encode(array('success' => false, 'message' => 'فشل حفظ كلمة المرور الجديدة على الخادم.'), JSON_UNESCAPED_UNICODE);
+                    exit;
+                }
+            } catch (Throwable $e) {
+                http_response_code(500);
+                echo json_encode(array('success' => false, 'message' => 'فشل حفظ كلمة المرور الجديدة على الخادم.'), JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        } else {
+            $gasPayload = array(
+                'apiSecret' => $API_SECRET,
+                '_actor' => $actor,
+                'action' => 'CHANGE_PASSWORD',
+                'payload' => array(
+                    'id' => $actor['id'],
+                    'password' => $hashed,
+                    'mustChangePassword' => false
+                )
+            );
+            $gasResRaw = request_gas($GAS_URL, 'POST', json_encode($gasPayload, JSON_UNESCAPED_UNICODE), 30);
+            $gasRes = @json_decode((string)$gasResRaw, true);
+            if (!is_array($gasRes) || empty($gasRes['success'])) {
+                http_response_code(502);
+                echo json_encode(array('success' => false, 'message' => 'فشل حفظ كلمة المرور الجديدة على الخادم.'), JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, 'users');
         }
 
-        fetch_and_cache_entity($GAS_URL, $API_SECRET, $CACHE_FILE, 'users');
         $updatedRawUser = $auth['rawUser'];
         $updatedRawUser['password'] = $hashed;
         $updatedRawUser['must_change_password'] = 'FALSE';
@@ -1880,7 +2014,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
     }
 
-    // Kirim ke GAS dengan API_SECRET & _actor terverifikasi (tanpa _cacheSnapshot!)
+    // Mode MySQL (Plan B): Simpan instan ke MySQL + masukkan antrean backup 1-arah ke Google Sheets
+    if ($USE_MYSQL) {
+        $pdo = get_mysql_pdo();
+        if ($action === 'SYNC_RECAP_SHEET' || $action === 'SYNC_EXAM_SHEETS') {
+            // Dorong dulu antrean tertunda ke Spreadsheet agar sheet rekap/soal selalu segar
+            siakad_mysql_process_sync_queue($pdo, $GAS_URL, $API_SECRET, $SYNC_LOCK_FILE, 20, 15);
+            $forwardEnvelope = array(
+                'apiSecret' => $API_SECRET,
+                '_actor' => $actor,
+                'action' => $action,
+                'payload' => $payload,
+            );
+            $rawResponse = request_gas($GAS_URL, 'POST', json_encode($forwardEnvelope, JSON_UNESCAPED_UNICODE), 30);
+            if ($rawResponse === null) {
+                http_response_code(502);
+                echo json_encode(array('success' => false, 'message' => 'Gagal menghubungi Google Spreadsheet untuk sinkronisasi sheet.'), JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+            echo $rawResponse;
+            exit;
+        }
+
+        try {
+            $myRes = siakad_mysql_apply_mutation($pdo, $action, $payload, $actor);
+            if (empty($myRes['success'])) {
+                http_response_code(400);
+            }
+            echo json_encode($myRes, JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (Throwable $e) {
+            http_response_code(500);
+            echo json_encode(array('success' => false, 'message' => 'Gagal menyimpan perubahan ke database MySQL.'), JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    // Mode Google Sheets (Fallback): Kirim langsung ke GAS dengan API_SECRET & _actor terverifikasi
     $forwardEnvelope = array(
         'apiSecret' => $API_SECRET,
         '_actor' => $actor,

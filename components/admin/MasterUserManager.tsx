@@ -98,7 +98,7 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
         await exportJsonToExcelFile(
             data,
             "نموذج",
-            `${role === Role.STUDENT ? 'نموذج_الطلاب' : 'نموذج_المحاضرين'}.xlsx`
+            `${role === Role.STUDENT ? 'نموذج_الطلاب' : 'نموذج_المدرسين'}.xlsx`
         );
     };
 
@@ -195,7 +195,7 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
                     <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200">
                         <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
                             <h3 className="text-base font-extrabold text-slate-900">
-                                تعديل بيانات {role === Role.STUDENT ? 'الطالب' : 'المحاضر'}
+                                تعديل بيانات {role === Role.STUDENT ? 'الطالب' : 'المدرس'}
                             </h3>
                             <button onClick={() => setEditingUser(null)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
                                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>

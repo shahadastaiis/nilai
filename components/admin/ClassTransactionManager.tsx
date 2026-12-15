@@ -479,13 +479,13 @@ export const ClassTransactionManager = ({ yearId, refreshKey, isFemaleAdmin }: {
                                          </div>
 
                                          <div className="flex-1 w-full">
-                                             <label className="block text-[10px] font-bold text-slate-500 mb-1">المحاضر</label>
+                                             <label className="block text-[10px] font-bold text-slate-500 mb-1">المدرس</label>
                                              <select 
                                                 value={row.lecturerId} 
                                                 onChange={e => updateAssignmentRow(row.id, 'lecturerId', e.target.value)}
                                                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:border-[#064E3B]"
                                              >
-                                                 <option value="">— اختر المحاضر —</option>
+                                                 <option value="">— اختر المدرس —</option>
                                                  {allLecturers.map((l, lIdx) => (
                                                      <option key={`${l.id}_${lIdx}`} value={l.id}>{l.name}</option>
                                                  ))}

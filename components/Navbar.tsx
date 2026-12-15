@@ -22,7 +22,7 @@ const Navbar: React.FC<NavbarProps> = ({ user, onLogout, onChangePassword, logoU
                 <img src={logoUrl} alt="Logo" className="w-full h-full object-contain" />
             </div>
             <div>
-              <h1 className="text-xl font-bold leading-tight font-tajawal">النظام الأكاديمي</h1>
+              <h1 className="text-xl font-bold leading-tight font-tajawal">نظام الامتحانات والدرجات</h1>
               <p className="text-xs text-emerald-200 opacity-90 font-light">جامعة الإمام الشافعي الإسلامية</p>
             </div>
           </div>

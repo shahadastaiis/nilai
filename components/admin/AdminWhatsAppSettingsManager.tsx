@@ -68,7 +68,7 @@ export const AdminWhatsAppSettingsManager = ({ refreshKey }: { refreshKey?: numb
             subtitle: 'Admin Nilai Putra',
             badge: 'الدرجات · البنين',
             badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-            helper: 'يُوجَّه إليه المحاضر عند طلب فتح تعديل الدرجات أو التكميلي لفصول البنين.',
+            helper: 'يُوجَّه إليه المدرس عند طلب فتح تعديل الدرجات أو التكميلي لفصول البنين.',
         },
         {
             key: 'adminPutriPhone',
@@ -76,7 +76,7 @@ export const AdminWhatsAppSettingsManager = ({ refreshKey }: { refreshKey?: numb
             subtitle: 'Admin Nilai Putri',
             badge: 'الدرجات · البنات',
             badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
-            helper: 'يُوجَّه إليها المحاضر لفصول البنات. إذا تُرك فارغاً يتم التحويل لرقم قسم البنين تلقائياً.',
+            helper: 'يُوجَّه إليها المدرس لفصول البنات. إذا تُرك فارغاً يتم التحويل لرقم قسم البنين تلقائياً.',
         },
         {
             key: 'adminSoalPutraPhone',
@@ -84,7 +84,7 @@ export const AdminWhatsAppSettingsManager = ({ refreshKey }: { refreshKey?: numb
             subtitle: 'Admin Soal Putra',
             badge: 'الأسئلة · البنين',
             badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
-            helper: 'يُوجَّه إليه المحاضر عند طلب فتح تعديل أسئلة الاختبار النهائية لقسم البنين.',
+            helper: 'يُوجَّه إليه المدرس عند طلب فتح تعديل أسئلة الاختبار النهائية لقسم البنين.',
         },
         {
             key: 'adminSoalPutriPhone',
@@ -92,7 +92,7 @@ export const AdminWhatsAppSettingsManager = ({ refreshKey }: { refreshKey?: numb
             subtitle: 'Admin Soal Putri',
             badge: 'الأسئلة · البنات',
             badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
-            helper: 'يُوجَّه إليها المحاضر عند طلب فتح تعديل أسئلة الاختبار لقسم البنات. (إذا تُرك فارغاً يُستخدم رقم مسؤول الأسئلة للبنين).',
+            helper: 'يُوجَّه إليها المدرس عند طلب فتح تعديل أسئلة الاختبار لقسم البنات. (إذا تُرك فارغاً يُستخدم رقم مسؤول الأسئلة للبنين).',
         },
     ];
 
@@ -181,7 +181,7 @@ export const AdminWhatsAppSettingsManager = ({ refreshKey }: { refreshKey?: numb
             {/* Save Action Footer */}
             <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <p className="text-[11px] sm:text-xs font-bold text-slate-500">
-                    سيتم تطبيق الأرقام الجديدة فوراً على روابط واتساب في بوابة المحاضرين (الدرجات والأسئلة).
+                    سيتم تطبيق الأرقام الجديدة فوراً على روابط واتساب في بوابة المدرسين (الدرجات والأسئلة).
                 </p>
                 <button
                     type="submit"
