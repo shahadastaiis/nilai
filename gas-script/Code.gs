@@ -52,7 +52,7 @@ function setCacheItem(key, dataObj) {
 
 const ALL_DATA_TABLES = [
   'users', 'academic_years', 'master_subjects', 'classes', 
-  'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests',
+  'class_subjects', 'subject_student_lecturers', 'student_enrollments', 'grades', 'grade_edit_requests',
   'remidi_settings', 'remidi_records', 'exam_papers', 'admin_whatsapp'
 ];
 
@@ -131,7 +131,8 @@ function verifyActorPermission(action, payload, actor) {
   }
 
   const adminOnlyActions = [
-    'UPDATE_STATUS', 'BULK_UPDATE_STATUS', 'UPDATE_YEAR_STATUS',
+    'UPDATE_STATUS', 'BULK_UPDATE_STATUS', 'UPDATE_CLASS_SUBJECT',
+    'SAVE_SUBJECT_STUDENT_LECTURERS', 'UPDATE_YEAR_STATUS',
     'UPDATE_MASTER_SUBJECT', 'UPDATE_USER', 'BULK_CREATE_USERS',
     'CREATE_GENERIC', 'DELETE_GENERIC', 'RESPOND_EDIT_REQUEST',
     'SAVE_REMIDI_SETTINGS', 'SYNC_RECAP_SHEET', 'SAVE_ADMIN_WHATSAPP'
@@ -150,15 +151,27 @@ function verifyActorPermission(action, payload, actor) {
     }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const csList = getSheetData(ss, 'class_subjects');
+    const sslList = getSheetData(ss, 'subject_student_lecturers');
     const ownedMap = {};
     csList.forEach(function(cs) {
-      if (String(cs.lecturerId || '').trim().toLowerCase() === actorIdLower) {
+      const l1 = String(cs.lecturerId || '').trim().toLowerCase();
+      const l2 = String(cs.lecturerIdSem2 || '').trim().toLowerCase();
+      if (l1 === actorIdLower || l2 === actorIdLower) {
         ownedMap[String(cs.id || '').trim()] = true;
+      }
+    });
+    const sslOwnedMap = {};
+    sslList.forEach(function(ssl) {
+      const s1 = String(ssl.lecturerId || '').trim().toLowerCase();
+      const s2 = String(ssl.lecturerIdSem2 || '').trim().toLowerCase();
+      if (s1 === actorIdLower || s2 === actorIdLower) {
+        sslOwnedMap[String(ssl.classSubjectId || '').trim() + '|' + String(ssl.enrollmentId || '').trim()] = true;
       }
     });
     for (let i = 0; i < payload.length; i++) {
       const csId = String((payload[i] && payload[i].classSubjectId) || '').trim();
-      if (!ownedMap[csId]) {
+      const enrId = String((payload[i] && payload[i].enrollmentId) || '').trim();
+      if (!ownedMap[csId] && !sslOwnedMap[csId + '|' + enrId]) {
         return { ok: false, message: 'Akses ditolak: bukan dosen pengampu mata kuliah ' + csId };
       }
     }
@@ -179,10 +192,21 @@ function verifyActorPermission(action, payload, actor) {
     if (isSuperAdmin) return { ok: true };
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const csList = getSheetData(ss, 'class_subjects');
+    const sslList = getSheetData(ss, 'subject_student_lecturers');
     const ownedMap = {};
     csList.forEach(function(cs) {
-      if (String(cs.lecturerId || '').trim().toLowerCase() === actorIdLower) {
+      const l1 = String(cs.lecturerId || '').trim().toLowerCase();
+      const l2 = String(cs.lecturerIdSem2 || '').trim().toLowerCase();
+      if (l1 === actorIdLower || l2 === actorIdLower) {
         ownedMap[String(cs.id || '').trim()] = true;
+      }
+    });
+    const sslStuOwnedMap = {};
+    sslList.forEach(function(ssl) {
+      const s1 = String(ssl.lecturerId || '').trim().toLowerCase();
+      const s2 = String(ssl.lecturerIdSem2 || '').trim().toLowerCase();
+      if (s1 === actorIdLower || s2 === actorIdLower) {
+        sslStuOwnedMap[String(ssl.classSubjectId || '').trim() + '|' + String(ssl.studentId || '').trim().toLowerCase()] = true;
       }
     });
     for (let i = 0; i < payload.length; i++) {
@@ -194,7 +218,12 @@ function verifyActorPermission(action, payload, actor) {
         }
       } else if (role === 'LECTURER') {
         const csId = String(rec.classSubjectId || '').trim();
-        if (!ownedMap[csId]) {
+        const stuLow = String(rec.studentId || '').trim().toLowerCase();
+        if (rid.indexOf('EXAMPAPER_') === 0) {
+          if (!ownedMap[csId]) {
+            return { ok: false, message: 'Akses ditolak: bukan pengampu soal ' + csId };
+          }
+        } else if (!ownedMap[csId] && !sslStuOwnedMap[csId + '|' + stuLow]) {
           return { ok: false, message: 'Akses ditolak: bukan pengampu ' + csId };
         }
       } else if (!isAnyExamAdmin && !isAdminPutri) {
@@ -274,6 +303,10 @@ function doPost(e) {
         return handleSaveGrades(payload);
       } else if (action === 'UPDATE_STATUS') {
         return handleUpdateStatus(payload);
+      } else if (action === 'UPDATE_CLASS_SUBJECT') {
+        return handleUpdateClassSubject(payload);
+      } else if (action === 'SAVE_SUBJECT_STUDENT_LECTURERS') {
+        return handleSaveSubjectStudentLecturers(payload);
       } else if (action === 'UPDATE_YEAR_STATUS') {
         return handleUpdateYearStatus(payload);
       } else if (action === 'CHANGE_PASSWORD') {
@@ -346,7 +379,7 @@ function readMetadataObject(ss, forceFresh) {
   
   const defaultTables = [
     'academic_years', 'classes', 'users', 'master_subjects', 
-    'student_enrollments', 'class_subjects', 'grades', 'grade_edit_requests',
+    'student_enrollments', 'class_subjects', 'subject_student_lecturers', 'grades', 'grade_edit_requests',
     'remidi_settings', 'remidi_records', 'admin_whatsapp'
   ];
   defaultTables.forEach(function(tbl) {
@@ -447,9 +480,13 @@ function getAllData(forceFresh) {
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureAdminWhatsAppSheetExists(ss);
+  ensureSubjectStudentLecturersSheetExists(ss);
+  const csSheetForEnsure = ss.getSheetByName('class_subjects');
+  if (csSheetForEnsure) ensureClassSubjectsSem2Column(csSheetForEnsure);
+
   const tables = [
     'users', 'academic_years', 'master_subjects', 'classes', 
-    'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests',
+    'class_subjects', 'subject_student_lecturers', 'student_enrollments', 'grades', 'grade_edit_requests',
     'remidi_settings', 'remidi_records', 'admin_whatsapp'
   ];
   
@@ -466,6 +503,34 @@ function getAllData(forceFresh) {
   ensureExamSheetsExist(ss);
   
   return jsonResponse(result);
+}
+
+function ensureClassSubjectsSem2Column(sheet) {
+  if (!sheet) return;
+  const lastCol = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) {
+    return String(h || '').trim();
+  });
+  if (headers.indexOf('lecturerIdSem2') === -1) {
+    const targetCol = lastCol + 1;
+    const cell = sheet.getRange(1, targetCol);
+    cell.setValue('lecturerIdSem2');
+    cell.setFontWeight('bold');
+  }
+}
+
+function ensureSubjectStudentLecturersSheetExists(ss) {
+  const activeSs = ss || SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = activeSs.getSheetByName('subject_student_lecturers');
+  if (!sheet) {
+    sheet = activeSs.insertSheet('subject_student_lecturers');
+    const headers = [
+      'id', 'academicYearId', 'masterSubjectId', 'classSubjectId',
+      'enrollmentId', 'studentId', 'lecturerId', 'lecturerIdSem2', 'updatedAt'
+    ];
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  }
+  return sheet;
 }
 
 // ==========================================
@@ -573,6 +638,9 @@ function handleCreateGeneric(payload) {
   if (String(payload.sheet).trim().toLowerCase() === 'users') {
     ensureUsersMustChangePasswordColumn(sheet);
   }
+  if (String(payload.sheet).trim().toLowerCase() === 'class_subjects') {
+    ensureClassSubjectsSem2Column(sheet);
+  }
   
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
   const rows = [];
@@ -648,6 +716,110 @@ function handleBulkUpdateStatus(payload) {
     updateMetadataTimestamp('class_subjects');
   }
   return jsonResponse({ success: true, count: updatedCount });
+}
+
+function handleUpdateClassSubject(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('class_subjects');
+  if (!sheet) return jsonResponse({ success: false, message: "Sheet class_subjects not found" });
+
+  ensureClassSubjectsSem2Column(sheet);
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return jsonResponse({ success: false, message: "ID not found" });
+
+  const headers = data[0].map(function(h) { return String(h || '').trim(); });
+  const idCol = headers.indexOf('id');
+  const lec1Col = headers.indexOf('lecturerId');
+  const lec2Col = headers.indexOf('lecturerIdSem2');
+  const statusCol = headers.indexOf('status');
+
+  const targetId = String((payload && payload.id) || '').trim();
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idCol >= 0 ? idCol : 0]).trim() === targetId) {
+      if (lec1Col >= 0 && payload.lecturerId !== undefined && String(payload.lecturerId).trim() !== '') {
+        sheet.getRange(i + 1, lec1Col + 1).setNumberFormat('@').setValue(String(payload.lecturerId).trim());
+      }
+      if (lec2Col >= 0 && payload.lecturerIdSem2 !== undefined) {
+        const cleanLec2 = String(payload.lecturerIdSem2 || '').trim();
+        sheet.getRange(i + 1, lec2Col + 1).setNumberFormat('@').setValue(cleanLec2);
+      }
+      if (statusCol >= 0 && payload.status !== undefined && String(payload.status).trim() !== '') {
+        sheet.getRange(i + 1, statusCol + 1).setValue(String(payload.status).trim());
+      }
+      updateMetadataTimestamp('class_subjects');
+      return jsonResponse({ success: true });
+    }
+  }
+  return jsonResponse({ success: false, message: "Class subject ID not found" });
+}
+
+function handleSaveSubjectStudentLecturers(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ensureSubjectStudentLecturersSheetExists(ss);
+  const headers = [
+    'id', 'academicYearId', 'masterSubjectId', 'classSubjectId',
+    'enrollmentId', 'studentId', 'lecturerId', 'lecturerIdSem2', 'updatedAt'
+  ];
+
+  const csIdSet = {};
+  const rawCsIds = Array.isArray(payload && payload.classSubjectIds) ? payload.classSubjectIds : [];
+  rawCsIds.forEach(function(cid) {
+    const clean = String(cid || '').trim();
+    if (clean) csIdSet[clean] = true;
+  });
+  const assignments = Array.isArray(payload && payload.assignments) ? payload.assignments : [];
+  assignments.forEach(function(a) {
+    const clean = String((a && a.classSubjectId) || '').trim();
+    if (clean) csIdSet[clean] = true;
+  });
+
+  const existingData = sheet.getDataRange().getValues();
+  const existingHeaders = existingData.length > 0
+    ? existingData[0].map(function(h) { return String(h || '').trim(); })
+    : headers;
+  const csIdx = existingHeaders.indexOf('classSubjectId');
+
+  const keptRows = [headers];
+  for (let i = 1; i < existingData.length; i++) {
+    const rowCsId = String(existingData[i][csIdx >= 0 ? csIdx : 3] || '').trim();
+    if (!csIdSet[rowCsId]) {
+      const normalizedOld = headers.map(function(h) {
+        const idx = existingHeaders.indexOf(h);
+        return idx >= 0 ? existingData[i][idx] : '';
+      });
+      keptRows.push(normalizedOld);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  assignments.forEach(function(a) {
+    if (!a) return;
+    const csId = String(a.classSubjectId || '').trim();
+    const enrId = String(a.enrollmentId || '').trim();
+    const lecId = String(a.lecturerId || '').trim();
+    if (!csId || !enrId || !lecId) return;
+    const lecId2 = String(a.lecturerIdSem2 || '').trim();
+    keptRows.push([
+      String(a.id || ('SSL_' + csId + '_' + enrId)).trim(),
+      String(a.academicYearId || (payload && payload.academicYearId) || '').trim(),
+      String(a.masterSubjectId || (payload && payload.masterSubjectId) || '').trim(),
+      csId,
+      enrId,
+      String(a.studentId || '').trim(),
+      lecId,
+      lecId2.toLowerCase() === lecId.toLowerCase() ? '' : lecId2,
+      String(a.updatedAt || nowIso).trim()
+    ]);
+  });
+
+  sheet.clearContents();
+  const targetRange = sheet.getRange(1, 1, keptRows.length, headers.length);
+  targetRange.setNumberFormat('@');
+  targetRange.setValues(keptRows);
+  sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+
+  updateMetadataTimestamp('subject_student_lecturers');
+  return jsonResponse({ success: true, count: assignments.length });
 }
 
 function handleUpdateYearStatus(payload) {
@@ -1381,7 +1553,11 @@ function handleGenerateLecturerPdfRouter(classSubjectId, pdfType, yearId) {
   }
 
   const master = masterSubjects.find(m => String(m.id).trim() === String(cs.masterSubjectId).trim());
-  const lecturer = users.find(u => String(u.id).trim().toLowerCase() === String(cs.lecturerId).trim().toLowerCase());
+  const isSem2Pdf = (pdfType === 'SEM2' || String(pdfType) === '2');
+  const effectiveLecId = (isSem2Pdf && cs.lecturerIdSem2 && String(cs.lecturerIdSem2).trim() !== '')
+    ? String(cs.lecturerIdSem2).trim()
+    : String(cs.lecturerId || '').trim();
+  const lecturer = users.find(u => String(u.id).trim().toLowerCase() === effectiveLecId.toLowerCase());
   const cls = classes.find(c => String(c.id).trim() === String(cs.classId).trim());
   const year = findAcademicYear(years, cls, yearId);
   const activeYearId = year ? String(year.id).trim() : String(yearId || '').trim();
@@ -1397,7 +1573,7 @@ function handleGenerateLecturerPdfRouter(classSubjectId, pdfType, yearId) {
   if (pdfType === 'YEARLY') {
     return generateLecturerYearlyPdf(cs, master, lecturer, cls, year, activeYearId, classEnrollments, users, grades, isRemidiPublished, remidiRecords);
   } else {
-    const semester = (pdfType === 'SEM2' || String(pdfType) === '2') ? 2 : 1;
+    const semester = isSem2Pdf ? 2 : 1;
     return generateLecturerSingleSemesterPdf(cs, master, lecturer, cls, year, activeYearId, classEnrollments, users, grades, semester, isRemidiPublished, remidiRecords);
   }
 }
@@ -2717,6 +2893,28 @@ function handleGenerateExamPdfRouter(paperId, templateIdParam) {
 
   const isiSoalJoined = formattedLines.join('\n');
 
+  // Tentukan nama dosen cetak: 'مجموعة المدرسين' jika matkul memiliki kelompok multi-dosen, atau dosen Sem 2 jika diganti
+  const sslRowsForExam = getSheetData(ss, 'subject_student_lecturers');
+  const hasGroupForExam = sslRowsForExam.some(function(ssl) {
+    return String(ssl.classSubjectId || '').trim() === String(paper.classSubjectId || '').trim();
+  });
+  let printedExamLecturer = String(paper.displayLecturerName || paper.lecturerName || '');
+  if (hasGroupForExam || paper.isMultiLecturerGroup) {
+    printedExamLecturer = 'مجموعة المدرسين';
+  } else if (Number(paper.semester) === 2) {
+    const csRowsForExam = getSheetData(ss, 'class_subjects');
+    const csMatch = csRowsForExam.find(function(c) {
+      return String(c.id || '').trim() === String(paper.classSubjectId || '').trim();
+    });
+    if (csMatch && csMatch.lecturerIdSem2 && String(csMatch.lecturerIdSem2).trim() !== '') {
+      const usersForExam = getSheetData(ss, 'users');
+      const u2 = usersForExam.find(function(u) {
+        return String(u.id || '').trim().toLowerCase() === String(csMatch.lecturerIdSem2).trim().toLowerCase();
+      });
+      if (u2 && u2.name) printedExamLecturer = String(u2.name).trim();
+    }
+  }
+
   replaceDocumentPlaceholders(doc, {
     '{{TAHUN_AJARAN}}': yearName,
     '{{TAHUN_AKADEMIK}}': yearName,
@@ -2726,7 +2924,7 @@ function handleGenerateExamPdfRouter(paperId, templateIdParam) {
     '{{KODE_MK}}': String(paper.subjectCode || ''),
     '{{KELAS}}': String(paper.className || ''),
     '{{BAGIAN}}': genderLabel,
-    '{{DOSEN}}': String(paper.lecturerName || ''),
+    '{{DOSEN}}': printedExamLecturer,
     '{{WAKTU}}': String(paper.durationText || '90 دقيقة'),
     '{{PETUNJUK}}': String(
       !paper.instructionText || paper.instructionText === 'أجب عن الأسئلة الآتية مستعيناً بالله تعالى:'
@@ -3404,18 +3602,31 @@ function renderExamPreviewSheet(ssParam, sheetParam, reason) {
     userMap[String(u.id || '').trim().toLowerCase()] = String(u.name || u.id || '').trim();
   });
 
-  // 4. Kumpulkan ClassSubjects di kelas terpilih
+  // 4. Kumpulkan ClassSubjects di kelas terpilih (dukung lecturerIdSem2 & مجموعة المدرسين)
+  const sslRowsPreview = getSheetData(ss, 'subject_student_lecturers');
+  const multiLecturerCsMap = {};
+  sslRowsPreview.forEach(function(ssl) {
+    const cid = String(ssl.classSubjectId || '').trim();
+    if (cid) multiLecturerCsMap[cid] = true;
+  });
+  const isSem2Preview = (selectedPeriodCode === 'UAS_SEM2' || selectedPeriodCode === 'REMIDI_SEM2');
   const classId = selectedClass ? String(selectedClass.id || '').trim() : '';
   const csInClass = classSubjects.filter(function(cs) {
     return String(cs.classId || '').trim() === classId;
   }).map(function(cs) {
+    const csIdStr = String(cs.id || '').trim();
     const subName = masterMap[String(cs.masterSubjectId || '').trim()] || String(cs.masterSubjectId || '').trim();
-    const lecName = userMap[String(cs.lecturerId || '').trim().toLowerCase()] || String(cs.lecturerId || '—').trim();
+    const effLecId = (isSem2Preview && cs.lecturerIdSem2 && String(cs.lecturerIdSem2).trim() !== '')
+      ? String(cs.lecturerIdSem2).trim()
+      : String(cs.lecturerId || '').trim();
+    const lecName = userMap[effLecId.toLowerCase()] || effLecId || '—';
+    const isGroup = Boolean(multiLecturerCsMap[csIdStr]);
     return {
-      id: String(cs.id || '').trim(),
+      id: csIdStr,
       subjectName: subName,
-      lecturerId: String(cs.lecturerId || '').trim(),
-      lecturerName: lecName
+      lecturerId: effLecId,
+      lecturerName: lecName,
+      displayLecturerName: isGroup ? 'مجموعة المدرسين' : lecName
     };
   });
 
@@ -3594,7 +3805,7 @@ function renderExamPreviewSheet(ssParam, sheetParam, reason) {
   sheet.getRange(5, 7, 1, 3).merge().setValue(selectedClassLabel).setFontWeight('bold');
 
   sheet.getRange('B6').setValue('مدرس المادة:').setBackground('#F1F5F9').setFontWeight('bold');
-  sheet.getRange(6, 3, 1, 3).merge().setValue(activeCs.lecturerName).setFontWeight('bold');
+  sheet.getRange(6, 3, 1, 3).merge().setValue(activeCs.displayLecturerName || activeCs.lecturerName).setFontWeight('bold');
   sheet.getRange('F6').setValue('اسم الطالب:').setBackground('#F1F5F9').setFontWeight('bold');
   sheet.getRange(6, 7, 1, 3).merge().setValue(''); // Dibiarkan kosong untuk ditulis nama mahasiswa
 

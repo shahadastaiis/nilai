@@ -36,6 +36,8 @@ import {
   isAdminSoalPutra,
   isAdminSoalPutri,
   isFemaleScopedAdmin,
+  isMultiLecturerClassSubject,
+  MULTI_LECTURER_LABEL,
   subscribeToData
 } from '../../services/dataService';
 import { showSuccess, showError, confirmAction } from '../../utils/swal';
@@ -145,6 +147,9 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     });
   }, [classes, lockedGender, selectedGender]);
 
+  const periodSemester: 1 | 2 =
+    selectedPeriod === 'UAS_SEM2' || selectedPeriod === 'REMIDI_SEM2' ? 2 : 1;
+
   // Build unified monitoring list of all class subjects in this year
   const monitoringRows = useMemo(() => {
     return subjects
@@ -159,7 +164,12 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       .map(sub => {
         const cls = classMap.get(sub.classId);
         const gender = cls ? normalizeGender(cls.gender) : 'MALE';
-        const lecturer = lecturerMap.get(sub.lecturerId);
+        const effectiveLecturerId =
+          periodSemester === 2 && sub.lecturerIdSem2 ? sub.lecturerIdSem2 : sub.lecturerId;
+        const lecturer = lecturerMap.get(effectiveLecturerId);
+        const coordinatorName = lecturer ? lecturer.name : effectiveLecturerId;
+        const isMulti = Boolean(sub.isMultiLecturerGroup || isMultiLecturerClassSubject(sub.id));
+        const displayLecturerName = isMulti ? MULTI_LECTURER_LABEL : coordinatorName;
         const paper = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
         const hasQuestions = Boolean(paper && paper.questions.length > 0);
         const effectiveStatus: 'EMPTY' | ExamPaperStatus = !hasQuestions
@@ -170,7 +180,10 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
           subject: sub,
           className: cls ? cls.name : sub.className,
           gender,
-          lecturerName: lecturer ? lecturer.name : sub.lecturerId,
+          effectiveLecturerId,
+          lecturerName: coordinatorName,
+          isMultiLecturerGroup: isMulti,
+          displayLecturerName,
           paper,
           hasQuestions,
           questionCount: paper ? paper.questions.length : 0,
@@ -187,7 +200,9 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         if (searchQuery.trim()) {
           const q = searchQuery.trim().toLowerCase();
           const matchSub = row.subject.subjectName.toLowerCase().includes(q);
-          const matchLec = row.lecturerName.toLowerCase().includes(q);
+          const matchLec =
+            row.lecturerName.toLowerCase().includes(q) ||
+            row.displayLecturerName.toLowerCase().includes(q);
           const matchCls = row.className.toLowerCase().includes(q);
           if (!matchSub && !matchLec && !matchCls) return false;
         }
@@ -202,6 +217,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     selectedClassId,
     selectedYearId,
     selectedPeriod,
+    periodSemester,
     statusFilter,
     searchQuery,
     dataVersion
@@ -228,11 +244,14 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       EXAM_PERIOD_OPTIONS.forEach(opt => {
         const p = getExamPaperForSubject(selectedYearId, sub.id, opt.id);
         if (p && p.editRequestStatus === 'PENDING') {
+          const optSem: 1 | 2 = opt.id === 'UAS_SEM2' || opt.id === 'REMIDI_SEM2' ? 2 : 1;
+          const effLecId = optSem === 2 && sub.lecturerIdSem2 ? sub.lecturerIdSem2 : sub.lecturerId;
+          const effLec = lecturerMap.get(effLecId);
           items.push({
             subject: sub,
             className: cls ? cls.name : sub.className,
             gender,
-            lecturerName: lecturer ? lecturer.name : p.lecturerName || sub.lecturerId,
+            lecturerName: effLec ? effLec.name : p.lecturerName || effLecId,
             paper: p,
             periodLabel: opt.shortLabel
           });
@@ -502,8 +521,10 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       classSubjectId: row.subject.id,
       subjectName: row.subject.subjectName,
       subjectCode: row.subject.subjectCode,
-      lecturerId: row.subject.lecturerId,
+      lecturerId: row.effectiveLecturerId,
       lecturerName: row.lecturerName,
+      isMultiLecturerGroup: row.isMultiLecturerGroup,
+      displayLecturerName: row.displayLecturerName,
       period: selectedPeriod,
       semester,
       isRemidi,
@@ -546,8 +567,10 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         classSubjectId: targetRow.subject.id,
         subjectName: targetRow.subject.subjectName,
         subjectCode: targetRow.subject.subjectCode,
-        lecturerId: targetRow.subject.lecturerId,
+        lecturerId: targetRow.effectiveLecturerId,
         lecturerName: targetRow.lecturerName,
+        isMultiLecturerGroup: targetRow.isMultiLecturerGroup,
+        displayLecturerName: targetRow.displayLecturerName,
         period: selectedPeriod,
         semester,
         isRemidi,
@@ -661,6 +684,23 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     }
   };
 
+  const adminCopyablePapers = useMemo(() => {
+    if (!editingPaper) return [];
+    const allInPeriod = getExamPapersByYear(selectedYearId, editingPaper.period);
+    return allInPeriod
+      .filter(p => {
+        if (p.id === editingPaper.id || p.questions.length === 0) return false;
+        if (lockedGender && normalizeGender(p.classGender) !== lockedGender) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aSame = a.subjectCode === editingPaper.subjectCode ? 0 : 1;
+        const bSame = b.subjectCode === editingPaper.subjectCode ? 0 : 1;
+        if (aSame !== bSame) return aSame - bSame;
+        return a.subjectName.localeCompare(b.subjectName, 'ar');
+      });
+  }, [editingPaper, selectedYearId, lockedGender, dataVersion]);
+
   return (
     <div className="space-y-4 sm:space-y-5 font-tajawal" dir="rtl">
       {editingPaper ? (
@@ -669,6 +709,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
           yearName={yearName}
           isLocked={false}
           isAdminMode={true}
+          copyablePapers={adminCopyablePapers}
           onBack={() => setEditingPaper(null)}
           onRequestRevision={paperToRevise => handleOpenRevisionModal(paperToRevise)}
           onApproveEditUnlock={handleApproveUnlockRequest}
@@ -1200,7 +1241,14 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                         {row.className} · {row.gender === 'FEMALE' ? 'بنات' : 'بنين'}
                       </td>
                       <td className="py-3.5 px-4 font-bold text-slate-700 align-middle whitespace-nowrap">
-                        {row.lecturerName}
+                        {row.isMultiLecturerGroup ? (
+                          <div>
+                            <div className="text-[#064E3B] font-extrabold">{row.displayLecturerName}</div>
+                            <div className="text-[11px] font-bold text-slate-400">إعداد: {row.lecturerName}</div>
+                          </div>
+                        ) : (
+                          row.lecturerName
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-center font-extrabold tabular-nums text-slate-800 align-middle whitespace-nowrap">
                         {row.hasQuestions ? (
@@ -1387,7 +1435,9 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                       </div>
                       <div className="text-xs font-bold text-slate-500 mt-0.5">
                         {row.className} ({row.gender === 'FEMALE' ? 'بنات' : 'بنين'}) ·{' '}
-                        {row.lecturerName}
+                        {row.isMultiLecturerGroup
+                          ? `${row.displayLecturerName} (إعداد: ${row.lecturerName})`
+                          : row.lecturerName}
                       </div>
                     </div>
 

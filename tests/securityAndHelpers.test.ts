@@ -11,9 +11,16 @@ import {
   isExamPaperLockedForLecturer,
   normalizeGender
 } from '../services/roleHelpers';
-import { resolveAdminWhatsAppNumber } from '../services/remidiService';
+import { resolveAdminWhatsAppNumber, syncAndGetRemidiCandidates, getLecturerRemidiRecords } from '../services/remidiService';
+import {
+  getLecturerSubjects,
+  getClassStudents,
+  getEffectiveClassSubjectLecturer,
+  MULTI_LECTURER_LABEL
+} from '../services/academicService';
+import { getLecturerExamSubjects, getExamPaperForSubject, getExamPaperId } from '../services/examService';
 import { store, resetStore } from '../services/store';
-import { Role } from '../types';
+import { GradeStatus, Role, UserStatus } from '../types';
 import {
   shouldHydrateFromServerPaper,
   isLocalDraftApplicable,
@@ -314,4 +321,208 @@ describe('Quranic Verse Bracket Normalization ((( ... )) only)', () => {
     expect(xml).not.toContain('﴿ ... ﴾');
   });
 });
+
+describe('Semester 2 Lecturer Override & Multi-Lecturer Cross-Class Groups', () => {
+  beforeEach(() => {
+    resetStore();
+    store.academicYears = [
+      { id: '1447', name: '1447/1448 هـ', startDate: '2026-08-01', isActive: true, isSem1Active: true, isSem2Active: true }
+    ];
+    store.users = [
+      { id: 'L1', name: 'أ. زيد', role: Role.LECTURER, gender: 'MALE', status: UserStatus.ACTIVE },
+      { id: 'L2', name: 'أ. عمرو', role: Role.LECTURER, gender: 'MALE', status: UserStatus.ACTIVE },
+      { id: 'L3', name: 'أ. فلان', role: Role.LECTURER, gender: 'MALE', status: UserStatus.ACTIVE },
+      { id: 'S1', name: 'طالب ١', role: Role.STUDENT, gender: 'MALE', status: UserStatus.ACTIVE },
+      { id: 'S2', name: 'طالب ٢', role: Role.STUDENT, gender: 'MALE', status: UserStatus.ACTIVE },
+      { id: 'S3', name: 'طالب ٣', role: Role.STUDENT, gender: 'MALE', status: UserStatus.ACTIVE },
+      { id: 'S4', name: 'طالب ٤', role: Role.STUDENT, gender: 'MALE', status: UserStatus.ACTIVE }
+    ];
+    store.masterSubjects = [
+      { id: 'FIQH', name: 'الفقه', sks: 2 },
+      { id: 'INSYA', name: 'الإنشاء', sks: 2 }
+    ];
+    store.classes = [
+      { id: '1447_T1_M', name: 'التمهيدية الأولى', academicYearId: '1447', gender: 'MALE' },
+      { id: '1447_T2_M', name: 'التمهيدية الثانية', academicYearId: '1447', gender: 'MALE' }
+    ];
+    store.enrollments = [
+      { id: 'E1', studentId: 'S1', classId: '1447_T1_M' },
+      { id: 'E2', studentId: 'S2', classId: '1447_T1_M' },
+      { id: 'E3', studentId: 'S3', classId: '1447_T2_M' },
+      { id: 'E4', studentId: 'S4', classId: '1447_T2_M' }
+    ];
+    store.classSubjects = [
+      // Sem 1: L1, Sem 2: L2 (Semester 2 override!)
+      {
+        id: '1447_T1_M_FIQH',
+        classId: '1447_T1_M',
+        masterSubjectId: 'FIQH',
+        lecturerId: 'L1',
+        lecturerIdSem2: 'L2',
+        status: GradeStatus.DRAFT
+      },
+      // Multi-lecturer cross-class subject (Coordinator = L1 for both classes)
+      {
+        id: '1447_T1_M_INSYA',
+        classId: '1447_T1_M',
+        masterSubjectId: 'INSYA',
+        lecturerId: 'L1',
+        status: GradeStatus.DRAFT
+      },
+      {
+        id: '1447_T2_M_INSYA',
+        classId: '1447_T2_M',
+        masterSubjectId: 'INSYA',
+        lecturerId: 'L1',
+        status: GradeStatus.DRAFT
+      }
+    ];
+    store.subjectStudentLecturers = [
+      // L3 teaches S1 (Tamhidi 1) + S3 (Tamhidi 2) in one mixed group
+      {
+        id: 'SSL_1',
+        academicYearId: '1447',
+        masterSubjectId: 'INSYA',
+        classSubjectId: '1447_T1_M_INSYA',
+        enrollmentId: 'E1',
+        studentId: 'S1',
+        lecturerId: 'L3'
+      },
+      {
+        id: 'SSL_2',
+        academicYearId: '1447',
+        masterSubjectId: 'INSYA',
+        classSubjectId: '1447_T2_M_INSYA',
+        enrollmentId: 'E3',
+        studentId: 'S3',
+        lecturerId: 'L3'
+      },
+      // L2 teaches S2 (Tamhidi 1) + S4 (Tamhidi 2)
+      {
+        id: 'SSL_3',
+        academicYearId: '1447',
+        masterSubjectId: 'INSYA',
+        classSubjectId: '1447_T1_M_INSYA',
+        enrollmentId: 'E2',
+        studentId: 'S2',
+        lecturerId: 'L2'
+      },
+      {
+        id: 'SSL_4',
+        academicYearId: '1447',
+        masterSubjectId: 'INSYA',
+        classSubjectId: '1447_T2_M_INSYA',
+        enrollmentId: 'E4',
+        studentId: 'S4',
+        lecturerId: 'L2'
+      }
+    ];
+  });
+
+  it('isolates Semester 1 and Semester 2 lecturers for grading, exams, and remidi', async () => {
+    const csFiqh = store.classSubjects[0];
+    expect(getEffectiveClassSubjectLecturer(csFiqh, 1)).toBe('L1');
+    expect(getEffectiveClassSubjectLecturer(csFiqh, 2)).toBe('L2');
+
+    const l1Subs = await getLecturerSubjects('L1', '1447');
+    const l2Subs = await getLecturerSubjects('L2', '1447');
+    const l1Fiqh = l1Subs.find(s => s.id === '1447_T1_M_FIQH');
+    const l2Fiqh = l2Subs.find(s => s.id === '1447_T1_M_FIQH');
+    expect(l1Fiqh?.allowedSemesters).toEqual([1]);
+    expect(l2Fiqh?.allowedSemesters).toEqual([2]);
+
+    const l1Rows = await getClassStudents(l1Fiqh!, 'L1');
+    expect(l1Rows.every(r => r.canEditSem1 && !r.canEditSem2)).toBe(true);
+    const l2Rows = await getClassStudents(l2Fiqh!, 'L2');
+    expect(l2Rows.every(r => !r.canEditSem1 && r.canEditSem2)).toBe(true);
+
+    // Exam papers follow semester ownership
+    expect(getLecturerExamSubjects('L1', '1447', 'UAS_SEM1').some(s => s.id === '1447_T1_M_FIQH')).toBe(true);
+    expect(getLecturerExamSubjects('L1', '1447', 'UAS_SEM2').some(s => s.id === '1447_T1_M_FIQH')).toBe(false);
+    expect(getLecturerExamSubjects('L2', '1447', 'UAS_SEM1').some(s => s.id === '1447_T1_M_FIQH')).toBe(false);
+    expect(getLecturerExamSubjects('L2', '1447', 'UAS_SEM2').some(s => s.id === '1447_T1_M_FIQH')).toBe(true);
+
+    // Remidi ownership splits cleanly between Sem 1 lecturer and Sem 2 lecturer
+    store.grades = [
+      {
+        enrollmentId: 'E1',
+        classSubjectId: '1447_T1_M_FIQH',
+        sem1_uts: 10,
+        sem1_uas: 30,
+        sem1_submitted: true,
+        sem2_uts: 10,
+        sem2_uas: 35,
+        sem2_submitted: true
+      }
+    ];
+    const candidates = syncAndGetRemidiCandidates('1447');
+    const sem1Rem = candidates.find(r => r.classSubjectId === '1447_T1_M_FIQH' && r.semester === 1);
+    const sem2Rem = candidates.find(r => r.classSubjectId === '1447_T1_M_FIQH' && r.semester === 2);
+    expect(sem1Rem?.lecturerId).toBe('L1');
+    expect(sem2Rem?.lecturerId).toBe('L2');
+  });
+
+  it('consolidates cross-class multi-lecturer groups, scopes remidi to own students, and prints مجموعة المدرسين on exam papers', async () => {
+    const l3Subs = await getLecturerSubjects('L3', '1447');
+    expect(l3Subs).toHaveLength(1);
+    const groupCard = l3Subs[0];
+    expect(groupCard.isGroupView).toBe(true);
+    expect(groupCard.groupStudentCount).toBe(2);
+    expect(groupCard.groupClassSubjectIds).toEqual(['1447_T1_M_INSYA', '1447_T2_M_INSYA']);
+    expect(groupCard.className).toContain('التمهيدية الأولى');
+    expect(groupCard.className).toContain('التمهيدية الثانية');
+
+    const l3Students = await getClassStudents(groupCard, 'L3');
+    expect(l3Students.map(r => r.student.id).sort()).toEqual(['S1', 'S3']);
+    expect(l3Students.find(r => r.student.id === 'S1')?.className).toBe('التمهيدية الأولى');
+    expect(l3Students.find(r => r.student.id === 'S3')?.className).toBe('التمهيدية الثانية');
+
+    // Remidi for multi-lecturer subject goes strictly to each student's group lecturer
+    store.grades = [
+      { enrollmentId: 'E1', classSubjectId: '1447_T1_M_INSYA', sem1_uts: 5, sem1_uas: 30, sem1_submitted: true, sem2_uts: 0, sem2_uas: 0, sem2_submitted: false },
+      { enrollmentId: 'E2', classSubjectId: '1447_T1_M_INSYA', sem1_uts: 5, sem1_uas: 30, sem1_submitted: true, sem2_uts: 0, sem2_uas: 0, sem2_submitted: false },
+      { enrollmentId: 'E3', classSubjectId: '1447_T2_M_INSYA', sem1_uts: 5, sem1_uas: 30, sem1_submitted: true, sem2_uts: 0, sem2_uas: 0, sem2_submitted: false }
+    ];
+    const allRem = syncAndGetRemidiCandidates('1447');
+    allRem.forEach(r => { r.isEligible = true; });
+    store.remidiRecords = allRem;
+
+    const l3Rem = getLecturerRemidiRecords('L3', '1447', groupCard.groupClassSubjectIds);
+    expect(l3Rem.map(r => r.studentId).sort()).toEqual(['S1', 'S3']);
+
+    // Uniform exam paper belongs ONLY to coordinator L1, NOT to group member L3
+    expect(getLecturerExamSubjects('L3', '1447', 'UAS_SEM1')).toHaveLength(0);
+    expect(getLecturerExamSubjects('L1', '1447', 'UAS_SEM1').some(s => s.id === '1447_T1_M_INSYA')).toBe(true);
+
+    // Enriched exam paper displays مجموعة المدرسين while preserving coordinator lecturerId
+    const paperId = getExamPaperId('1447', '1447_T1_M_INSYA', 'UAS_SEM1');
+    store.examPapers = [
+      {
+        id: paperId,
+        academicYearId: '1447',
+        classId: '1447_T1_M',
+        className: 'التمهيدية الأولى',
+        classGender: 'MALE',
+        classSubjectId: '1447_T1_M_INSYA',
+        subjectName: 'الإنشاء',
+        subjectCode: 'INSYA',
+        lecturerId: 'L1',
+        lecturerName: 'أ. زيد',
+        period: 'UAS_SEM1',
+        semester: 1,
+        isRemidi: false,
+        status: 'DRAFT',
+        instructionText: '',
+        durationText: '90 دقيقة',
+        questions: [],
+        updatedAt: ''
+      }
+    ];
+    const enriched = getExamPaperForSubject('1447', '1447_T1_M_INSYA', 'UAS_SEM1');
+    expect(enriched?.isMultiLecturerGroup).toBe(true);
+    expect(enriched?.displayLecturerName).toBe(MULTI_LECTURER_LABEL);
+    expect(enriched?.lecturerId).toBe('L1');
+  });
+});
+
 

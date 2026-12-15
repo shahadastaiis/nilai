@@ -20,6 +20,7 @@ import {
   RemidiSettings,
   Role,
   StudentEnrollment,
+  SubjectStudentLecturer,
   User,
   UserStatus
 } from '../types';
@@ -67,6 +68,7 @@ export interface SiakadStoreState {
   masterSubjects: MasterSubject[];
   classes: Class[];
   classSubjects: ClassSubject[];
+  subjectStudentLecturers: SubjectStudentLecturer[];
   enrollments: StudentEnrollment[];
   grades: GradeRecord[];
   gradeEditRequests: GradeEditRequest[];
@@ -85,6 +87,7 @@ const createEmptyState = (): SiakadStoreState => ({
   masterSubjects: [],
   classes: [],
   classSubjects: [],
+  subjectStudentLecturers: [],
   enrollments: [],
   grades: [],
   gradeEditRequests: [],
@@ -259,13 +262,45 @@ export const cleanClassSubjects = (raw: any[]): ClassSubject[] => {
   return deduplicateById(
     raw
       .filter((cs) => cs && cs.id)
-      .map((cs) => ({
-        id: safeString(cs.id),
-        classId: safeString(cs.classId),
-        masterSubjectId: safeString(cs.masterSubjectId),
-        lecturerId: resolveCanonicalUserId(cs.lecturerId),
-        status: (safeString(cs.status).toUpperCase() || GradeStatus.DRAFT) as GradeStatus
-      }))
+      .map((cs) => {
+        const lec1 = resolveCanonicalUserId(cs.lecturerId);
+        const rawLec2 = resolveCanonicalUserId(cs.lecturerIdSem2);
+        const lec2 = rawLec2 && rawLec2.toLowerCase() !== lec1.toLowerCase() ? rawLec2 : undefined;
+        return {
+          id: safeString(cs.id),
+          classId: safeString(cs.classId),
+          masterSubjectId: safeString(cs.masterSubjectId),
+          lecturerId: lec1,
+          lecturerIdSem2: lec2,
+          status: (safeString(cs.status).toUpperCase() || GradeStatus.DRAFT) as GradeStatus
+        };
+      })
+  );
+};
+
+export const cleanSubjectStudentLecturers = (raw: any[]): SubjectStudentLecturer[] => {
+  if (!Array.isArray(raw)) return [];
+  return deduplicateById(
+    raw
+      .filter((r) => r && r.classSubjectId && r.enrollmentId && r.lecturerId)
+      .map((r) => {
+        const csId = safeString(r.classSubjectId);
+        const enrId = safeString(r.enrollmentId);
+        const lec1 = resolveCanonicalUserId(r.lecturerId);
+        const rawLec2 = resolveCanonicalUserId(r.lecturerIdSem2);
+        const lec2 = rawLec2 && rawLec2.toLowerCase() !== lec1.toLowerCase() ? rawLec2 : undefined;
+        return {
+          id: safeString(r.id) || `SSL_${csId}_${enrId}`,
+          academicYearId: safeString(r.academicYearId),
+          masterSubjectId: safeString(r.masterSubjectId),
+          classSubjectId: csId,
+          enrollmentId: enrId,
+          studentId: resolveCanonicalUserId(r.studentId),
+          lecturerId: lec1,
+          lecturerIdSem2: lec2,
+          updatedAt: safeString(r.updatedAt) || undefined
+        };
+      })
   );
 };
 
@@ -657,24 +692,34 @@ export const applyServerRemidiData = (
       const studentId = resolveCanonicalUserId(srv.studentId);
       const student = userMap.get(studentId);
       const cls = classMap.get(safeString(srv.classId));
-      const cs = csMap.get(safeString(srv.classSubjectId));
+      const csIdStr = safeString(srv.classSubjectId);
+      const cs = csMap.get(csIdStr);
       const master = cs ? masterMap.get(cs.masterSubjectId) : undefined;
-      const lecturer = cs ? userMap.get(cs.lecturerId) : undefined;
+      const semNum: 1 | 2 = Number(srv.semester) === 2 ? 2 : 1;
+      const sslMatch = store.subjectStudentLecturers.find(
+        (ssl) => ssl.classSubjectId === csIdStr && ssl.studentId === studentId
+      );
+      const resolvedLecId = sslMatch
+        ? (semNum === 2 && sslMatch.lecturerIdSem2 ? sslMatch.lecturerIdSem2 : sslMatch.lecturerId)
+        : cs
+          ? (semNum === 2 && cs.lecturerIdSem2 ? cs.lecturerIdSem2 : cs.lecturerId)
+          : prev?.lecturerId || '';
+      const lecturer = resolvedLecId ? userMap.get(resolvedLecId) : undefined;
 
       const merged: RemidiRecord = {
         id: rid,
         academicYearId: safeString(srv.academicYearId),
         classId: safeString(srv.classId),
         className: cls?.name || prev?.className || '',
-        classSubjectId: safeString(srv.classSubjectId),
+        classSubjectId: csIdStr,
         subjectName: master?.name || prev?.subjectName || 'مقرر دراسي',
         subjectCode: master?.id || cs?.masterSubjectId || prev?.subjectCode || '',
         studentId,
         studentName: student?.name || prev?.studentName || studentId,
         gender: student ? normalizeGender(student.gender) : prev?.gender || 'MALE',
-        lecturerId: cs?.lecturerId || prev?.lecturerId || '',
+        lecturerId: resolvedLecId,
         lecturerName: lecturer?.name || prev?.lecturerName || '',
-        semester: Number(srv.semester) === 2 ? 2 : 1,
+        semester: semNum,
         initialScore: Number(srv.initialScore) || prev?.initialScore || 0,
         remidiScore:
           srv.remidiScore !== undefined && srv.remidiScore !== '' && srv.remidiScore !== null
@@ -708,6 +753,9 @@ export const applyFullDataset = (data: any) => {
   if (data.master_subjects) store.masterSubjects = cleanMasterSubjects(data.master_subjects);
   if (data.classes) store.classes = cleanClasses(data.classes);
   if (data.class_subjects) store.classSubjects = cleanClassSubjects(data.class_subjects);
+  if (data.subject_student_lecturers) {
+    store.subjectStudentLecturers = cleanSubjectStudentLecturers(data.subject_student_lecturers);
+  }
   if (data.student_enrollments) store.enrollments = cleanEnrollments(data.student_enrollments);
   if (data.grades) store.grades = cleanGrades(data.grades);
   if (data.grade_edit_requests) store.gradeEditRequests = cleanGradeEditRequests(data.grade_edit_requests);
@@ -790,6 +838,7 @@ export const performSync = async () => {
         syncEntity('master_subjects', (d) => (store.masterSubjects = cleanMasterSubjects(d))),
         syncEntity('classes', (d) => (store.classes = cleanClasses(d))),
         syncEntity('class_subjects', (d) => (store.classSubjects = cleanClassSubjects(d))),
+        syncEntity('subject_student_lecturers', (d) => (store.subjectStudentLecturers = cleanSubjectStudentLecturers(d))),
         syncEntity('student_enrollments', (d) => (store.enrollments = cleanEnrollments(d))),
         syncEntity('grades', (d) => (store.grades = cleanGrades(d))),
         syncEntity('grade_edit_requests', (d) => (store.gradeEditRequests = cleanGradeEditRequests(d))),
@@ -864,6 +913,11 @@ export const reloadSpecificData = async (entities: string[]): Promise<void> => {
           break;
         case 'class_subjects':
           if (json.class_subjects) store.classSubjects = cleanClassSubjects(json.class_subjects);
+          break;
+        case 'subject_student_lecturers':
+          if (json.subject_student_lecturers) {
+            store.subjectStudentLecturers = cleanSubjectStudentLecturers(json.subject_student_lecturers);
+          }
           break;
         case 'student_enrollments':
           if (json.student_enrollments) store.enrollments = cleanEnrollments(json.student_enrollments);

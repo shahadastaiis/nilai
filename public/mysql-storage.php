@@ -20,6 +20,7 @@ function siakad_mysql_entities() {
         'master_subjects',
         'classes',
         'class_subjects',
+        'subject_student_lecturers',
         'student_enrollments',
         'grades',
         'grade_edit_requests',
@@ -36,6 +37,7 @@ function siakad_mysql_entity_table_map() {
         'master_subjects' => 'siakad_master_subjects',
         'classes' => 'siakad_classes',
         'class_subjects' => 'siakad_class_subjects',
+        'subject_student_lecturers' => 'siakad_subject_student_lecturers',
         'student_enrollments' => 'siakad_student_enrollments',
         'grades' => 'siakad_grades',
         'grade_edit_requests' => 'siakad_grade_edit_requests',
@@ -135,12 +137,33 @@ function siakad_mysql_ensure_schema(PDO $pdo) {
             `class_id` VARCHAR(120) NOT NULL DEFAULT '',
             `master_subject_id` VARCHAR(120) NOT NULL DEFAULT '',
             `lecturer_id` VARCHAR(120) NOT NULL DEFAULT '',
+            `lecturer_id_sem2` VARCHAR(120) NOT NULL DEFAULT '',
             `status` VARCHAR(32) NOT NULL DEFAULT 'DRAFT',
             `row_json` LONGTEXT NOT NULL,
             `updated_at` DATETIME NOT NULL,
             PRIMARY KEY (`id`),
             KEY `idx_cs_class` (`class_id`),
-            KEY `idx_cs_lecturer` (`lecturer_id`)
+            KEY `idx_cs_lecturer` (`lecturer_id`),
+            KEY `idx_cs_lecturer_sem2` (`lecturer_id_sem2`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS `siakad_subject_student_lecturers` (
+            `id` VARCHAR(180) NOT NULL,
+            `academic_year_id` VARCHAR(120) NOT NULL DEFAULT '',
+            `master_subject_id` VARCHAR(120) NOT NULL DEFAULT '',
+            `class_subject_id` VARCHAR(120) NOT NULL DEFAULT '',
+            `enrollment_id` VARCHAR(120) NOT NULL DEFAULT '',
+            `student_id` VARCHAR(120) NOT NULL DEFAULT '',
+            `lecturer_id` VARCHAR(120) NOT NULL DEFAULT '',
+            `lecturer_id_sem2` VARCHAR(120) NOT NULL DEFAULT '',
+            `row_json` LONGTEXT NOT NULL,
+            `updated_at` DATETIME NOT NULL,
+            PRIMARY KEY (`id`),
+            KEY `idx_ssl_year_master` (`academic_year_id`, `master_subject_id`),
+            KEY `idx_ssl_cs` (`class_subject_id`),
+            KEY `idx_ssl_enr` (`enrollment_id`),
+            KEY `idx_ssl_lecturer` (`lecturer_id`),
+            KEY `idx_ssl_lecturer_sem2` (`lecturer_id_sem2`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         "CREATE TABLE IF NOT EXISTS `siakad_student_enrollments` (
@@ -238,6 +261,16 @@ function siakad_mysql_ensure_schema(PDO $pdo) {
 
     foreach ($ddlList as $sql) {
         $pdo->exec($sql);
+    }
+
+    // Migrasi non-destruktif kolom lecturer_id_sem2 untuk database MariaDB/MySQL yang sudah berjalan
+    $colCheck = $pdo->query("SHOW COLUMNS FROM `siakad_class_subjects` LIKE 'lecturer_id_sem2'");
+    if ($colCheck && !$colCheck->fetch(PDO::FETCH_ASSOC)) {
+        $pdo->exec(
+            "ALTER TABLE `siakad_class_subjects`
+             ADD COLUMN `lecturer_id_sem2` VARCHAR(120) NOT NULL DEFAULT '' AFTER `lecturer_id`,
+             ADD KEY `idx_cs_lecturer_sem2` (`lecturer_id_sem2`)"
+        );
     }
 }
 
@@ -383,14 +416,16 @@ function siakad_mysql_upsert_row(PDO $pdo, $entity, array $row) {
         case 'class_subjects': {
             $id = trim((string)($row['id'] ?? ''));
             if ($id === '') return false;
+            $lecturerIdSem2 = trim((string)($row['lecturerIdSem2'] ?? ''));
             $stmt = $pdo->prepare(
                 "INSERT INTO `siakad_class_subjects`
-                 (`id`, `class_id`, `master_subject_id`, `lecturer_id`, `status`, `row_json`, `updated_at`)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                 (`id`, `class_id`, `master_subject_id`, `lecturer_id`, `lecturer_id_sem2`, `status`, `row_json`, `updated_at`)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE
                    `class_id` = VALUES(`class_id`),
                    `master_subject_id` = VALUES(`master_subject_id`),
                    `lecturer_id` = VALUES(`lecturer_id`),
+                   `lecturer_id_sem2` = VALUES(`lecturer_id_sem2`),
                    `status` = VALUES(`status`),
                    `row_json` = VALUES(`row_json`),
                    `updated_at` = VALUES(`updated_at`)"
@@ -400,7 +435,46 @@ function siakad_mysql_upsert_row(PDO $pdo, $entity, array $row) {
                 trim((string)($row['classId'] ?? '')),
                 trim((string)($row['masterSubjectId'] ?? '')),
                 trim((string)($row['lecturerId'] ?? '')),
+                $lecturerIdSem2,
                 strtoupper(trim((string)($row['status'] ?? 'DRAFT'))),
+                $json,
+                $now,
+            ));
+            return true;
+        }
+
+        case 'subject_student_lecturers': {
+            $csId = trim((string)($row['classSubjectId'] ?? ''));
+            $enrId = trim((string)($row['enrollmentId'] ?? ''));
+            $id = trim((string)($row['id'] ?? ''));
+            if ($id === '' && $csId !== '' && $enrId !== '') {
+                $id = 'SSL_' . $csId . '_' . $enrId;
+            }
+            if ($id === '' || $csId === '' || $enrId === '') return false;
+            $stmt = $pdo->prepare(
+                "INSERT INTO `siakad_subject_student_lecturers`
+                 (`id`, `academic_year_id`, `master_subject_id`, `class_subject_id`, `enrollment_id`, `student_id`, `lecturer_id`, `lecturer_id_sem2`, `row_json`, `updated_at`)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                   `academic_year_id` = VALUES(`academic_year_id`),
+                   `master_subject_id` = VALUES(`master_subject_id`),
+                   `class_subject_id` = VALUES(`class_subject_id`),
+                   `enrollment_id` = VALUES(`enrollment_id`),
+                   `student_id` = VALUES(`student_id`),
+                   `lecturer_id` = VALUES(`lecturer_id`),
+                   `lecturer_id_sem2` = VALUES(`lecturer_id_sem2`),
+                   `row_json` = VALUES(`row_json`),
+                   `updated_at` = VALUES(`updated_at`)"
+            );
+            $stmt->execute(array(
+                $id,
+                trim((string)($row['academicYearId'] ?? '')),
+                trim((string)($row['masterSubjectId'] ?? '')),
+                $csId,
+                $enrId,
+                trim((string)($row['studentId'] ?? '')),
+                trim((string)($row['lecturerId'] ?? '')),
+                trim((string)($row['lecturerIdSem2'] ?? '')),
                 $json,
                 $now,
             ));
@@ -852,6 +926,118 @@ function siakad_mysql_apply_mutation(PDO $pdo, $action, $payload, array $actor) 
                     siakad_mysql_enqueue_sync($pdo, 'BULK_UPDATE_STATUS', array('ids' => $ids, 'status' => $status), $actor, null);
                 }
                 $response = array('success' => true, 'count' => $updated);
+                break;
+            }
+
+            case 'UPDATE_CLASS_SUBJECT': {
+                $id = is_array($payload) && isset($payload['id']) ? trim((string)$payload['id']) : '';
+                $existing = siakad_mysql_find_row_by_id($pdo, 'class_subjects', $id);
+                if (!$existing) {
+                    $pdo->rollBack();
+                    return array('success' => false, 'message' => 'Class subject ID not found');
+                }
+                if (array_key_exists('lecturerId', $payload)) {
+                    $lec1 = trim((string)$payload['lecturerId']);
+                    if ($lec1 !== '') {
+                        $existing['lecturerId'] = $lec1;
+                    }
+                }
+                if (array_key_exists('lecturerIdSem2', $payload)) {
+                    $lec2 = trim((string)$payload['lecturerIdSem2']);
+                    if ($lec2 !== '' && strtolower($lec2) !== strtolower(trim((string)($existing['lecturerId'] ?? '')))) {
+                        $existing['lecturerIdSem2'] = $lec2;
+                    } else {
+                        $existing['lecturerIdSem2'] = '';
+                    }
+                }
+                if (array_key_exists('status', $payload) && trim((string)$payload['status']) !== '') {
+                    $existing['status'] = strtoupper(trim((string)$payload['status']));
+                }
+                siakad_mysql_upsert_row($pdo, 'class_subjects', $existing);
+                siakad_mysql_touch_metadata($pdo, 'class_subjects');
+                siakad_mysql_enqueue_sync(
+                    $pdo,
+                    'UPDATE_CLASS_SUBJECT',
+                    array(
+                        'id' => $existing['id'],
+                        'lecturerId' => (string)($existing['lecturerId'] ?? ''),
+                        'lecturerIdSem2' => (string)($existing['lecturerIdSem2'] ?? ''),
+                        'status' => (string)($existing['status'] ?? 'DRAFT'),
+                    ),
+                    $actor,
+                    'CS_UPD:' . $id
+                );
+                $response = array('success' => true, 'data' => $existing);
+                break;
+            }
+
+            case 'SAVE_SUBJECT_STUDENT_LECTURERS': {
+                if (!is_array($payload)) {
+                    $pdo->rollBack();
+                    return array('success' => false, 'message' => 'Payload kelompok pengampu tidak valid.');
+                }
+                $academicYearId = trim((string)($payload['academicYearId'] ?? ''));
+                $masterSubjectId = trim((string)($payload['masterSubjectId'] ?? ''));
+                $rawCsIds = isset($payload['classSubjectIds']) && is_array($payload['classSubjectIds']) ? $payload['classSubjectIds'] : array();
+                $rawAssignments = isset($payload['assignments']) && is_array($payload['assignments']) ? $payload['assignments'] : array();
+
+                $cleanCsIds = array();
+                foreach ($rawCsIds as $cid) {
+                    $s = trim((string)$cid);
+                    if ($s !== '') $cleanCsIds[$s] = true;
+                }
+                foreach ($rawAssignments as $a) {
+                    if (is_array($a) && !empty($a['classSubjectId'])) {
+                        $cleanCsIds[trim((string)$a['classSubjectId'])] = true;
+                    }
+                }
+                $csIdList = array_keys($cleanCsIds);
+                sort($csIdList);
+
+                if (count($csIdList) > 0) {
+                    $placeholders = implode(',', array_fill(0, count($csIdList), '?'));
+                    $delStmt = $pdo->prepare("DELETE FROM `siakad_subject_student_lecturers` WHERE `class_subject_id` IN ({$placeholders})");
+                    $delStmt->execute($csIdList);
+                }
+
+                $nowIso = gmdate('c');
+                $normalizedList = array();
+                foreach ($rawAssignments as $a) {
+                    if (!is_array($a)) continue;
+                    $csId = trim((string)($a['classSubjectId'] ?? ''));
+                    $enrId = trim((string)($a['enrollmentId'] ?? ''));
+                    $stuId = trim((string)($a['studentId'] ?? ''));
+                    $lecId = trim((string)($a['lecturerId'] ?? ''));
+                    $lecId2 = trim((string)($a['lecturerIdSem2'] ?? ''));
+                    if ($csId === '' || $enrId === '' || $lecId === '') continue;
+                    if (strtolower($lecId2) === strtolower($lecId)) {
+                        $lecId2 = '';
+                    }
+                    $norm = array(
+                        'id' => 'SSL_' . $csId . '_' . $enrId,
+                        'academicYearId' => trim((string)($a['academicYearId'] ?? $academicYearId)),
+                        'masterSubjectId' => trim((string)($a['masterSubjectId'] ?? $masterSubjectId)),
+                        'classSubjectId' => $csId,
+                        'enrollmentId' => $enrId,
+                        'studentId' => $stuId,
+                        'lecturerId' => $lecId,
+                        'lecturerIdSem2' => $lecId2,
+                        'updatedAt' => $nowIso,
+                    );
+                    siakad_mysql_upsert_row($pdo, 'subject_student_lecturers', $norm);
+                    $normalizedList[] = $norm;
+                }
+
+                siakad_mysql_touch_metadata($pdo, 'subject_student_lecturers');
+                $syncPayload = array(
+                    'academicYearId' => $academicYearId,
+                    'masterSubjectId' => $masterSubjectId,
+                    'classSubjectIds' => $csIdList,
+                    'assignments' => $normalizedList,
+                );
+                $dedupeKey = 'SSL_SAVE:' . $academicYearId . ':' . $masterSubjectId . ':' . md5(implode(',', $csIdList));
+                siakad_mysql_enqueue_sync($pdo, 'SAVE_SUBJECT_STUDENT_LECTURERS', $syncPayload, $actor, $dedupeKey);
+                $response = array('success' => true, 'count' => count($normalizedList));
                 break;
             }
 

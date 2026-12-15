@@ -56,7 +56,7 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
   const handleReload = async () => {
     setReloading(true);
     try {
-      await reloadSpecificData(['grades', 'class_subjects', 'student_enrollments', 'remidi_settings', 'remidi_records', 'academic_years', 'classes', 'master_subjects']);
+      await reloadSpecificData(['grades', 'class_subjects', 'subject_student_lecturers', 'student_enrollments', 'remidi_settings', 'remidi_records', 'academic_years', 'classes', 'master_subjects']);
       if (user.id && selectedYear) {
         const data = await getStudentGrades(user.id, selectedYear);
         setGrades(data);

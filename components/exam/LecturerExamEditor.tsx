@@ -3,15 +3,18 @@ import { User, SubjectView, ExamPeriodType, ExamPaperRecord } from '../../types'
 import {
   DEFAULT_EXAM_INSTRUCTION,
   DEFAULT_EXAM_DURATION,
+  MULTI_LECTURER_LABEL,
   getExamSettings,
   isExamPeriodInputOpen,
   getExamPaperForSubject,
   getExamPaperId,
+  getLecturerExamSubjects,
+  isMultiLecturerClassSubject,
   saveExamPaper,
   requestExamPaperEditUnlock,
   subscribeToData
 } from '../../services/dataService';
-import { showSuccess, showError } from '../../utils/swal';
+import { showSuccess } from '../../utils/swal';
 import { EXAM_PERIOD_OPTIONS } from './examHelpers';
 import { ExamPaperEditorForm } from './ExamPaperEditorForm';
 
@@ -22,18 +25,16 @@ interface LecturerExamEditorProps {
   user: User;
   selectedYearId: string;
   yearName: string;
-  subjects: SubjectView[];
+  subjects?: SubjectView[];
 }
 
 export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
   user,
   selectedYearId,
-  yearName,
-  subjects
+  yearName
 }) => {
   const [selectedPeriod, setSelectedPeriod] = useState<ExamPeriodType>('UAS_SEM1');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
-
   const [dataVersion, setDataVersion] = useState(0);
 
   useEffect(() => {
@@ -41,15 +42,36 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
     return () => unsubscribe();
   }, []);
 
+  // Subjects this lecturer is authorized to prepare exam papers for in the selected period
+  const periodSubjects = useMemo(
+    () => (selectedYearId && user.id ? getLecturerExamSubjects(user.id, selectedYearId, selectedPeriod) : []),
+    [user.id, selectedYearId, selectedPeriod, dataVersion]
+  );
+
+  // If lecturer only teaches Semester 2 subjects (lecturerIdSem2), auto-switch from default UAS_SEM1 to UAS_SEM2
   useEffect(() => {
-    if (subjects.length > 0 && (!selectedSubjectId || !subjects.some(s => s.id === selectedSubjectId))) {
-      setSelectedSubjectId(subjects[0].id);
+    if (!selectedYearId || !user.id) return;
+    if (selectedPeriod === 'UAS_SEM1' && periodSubjects.length === 0) {
+      const sem2Subs = getLecturerExamSubjects(user.id, selectedYearId, 'UAS_SEM2');
+      if (sem2Subs.length > 0) {
+        setSelectedPeriod('UAS_SEM2');
+      }
     }
-  }, [subjects, selectedSubjectId]);
+  }, [user.id, selectedYearId, dataVersion]);
+
+  useEffect(() => {
+    if (periodSubjects.length > 0) {
+      if (!selectedSubjectId || !periodSubjects.some(s => s.id === selectedSubjectId)) {
+        setSelectedSubjectId(periodSubjects[0].id);
+      }
+    } else if (selectedSubjectId) {
+      setSelectedSubjectId('');
+    }
+  }, [periodSubjects, selectedSubjectId]);
 
   const activeSubject = useMemo(
-    () => subjects.find(s => s.id === selectedSubjectId) || null,
-    [subjects, selectedSubjectId]
+    () => periodSubjects.find(s => s.id === selectedSubjectId) || null,
+    [periodSubjects, selectedSubjectId]
   );
 
   const periodInputOpen = isExamPeriodInputOpen(selectedYearId, selectedPeriod);
@@ -57,8 +79,10 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
   // Check if any subject assigned to this lecturer has REVISION requests across any period in this year
   const revisionAlertsForLecturer = useMemo(() => {
     const alerts: Array<{ subject: SubjectView; paper: ExamPaperRecord; periodLabel: string }> = [];
-    subjects.forEach(sub => {
-      EXAM_PERIOD_OPTIONS.forEach(opt => {
+    if (!selectedYearId || !user.id) return alerts;
+    EXAM_PERIOD_OPTIONS.forEach(opt => {
+      const subsForPeriod = getLecturerExamSubjects(user.id, selectedYearId, opt.id);
+      subsForPeriod.forEach(sub => {
         const p = getExamPaperForSubject(selectedYearId, sub.id, opt.id);
         if (p && p.status === 'REVISION') {
           alerts.push({
@@ -70,7 +94,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
       });
     });
     return alerts;
-  }, [subjects, selectedYearId, dataVersion]);
+  }, [user.id, selectedYearId, dataVersion]);
 
   const currentPaper: ExamPaperRecord | null = useMemo(() => {
     if (!activeSubject || !selectedYearId) return null;
@@ -81,6 +105,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
       selectedPeriod === 'UAS_SEM2' || selectedPeriod === 'REMIDI_SEM2' ? 2 : 1;
     const isRemidi = selectedPeriod === 'REMIDI_SEM1' || selectedPeriod === 'REMIDI_SEM2';
     const settings = getExamSettings(selectedYearId);
+    const isMulti = Boolean(activeSubject.isMultiLecturerGroup || isMultiLecturerClassSubject(activeSubject.id));
 
     return {
       id: getExamPaperId(selectedYearId, activeSubject.id, selectedPeriod),
@@ -93,6 +118,8 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
       subjectCode: activeSubject.subjectCode,
       lecturerId: user.id,
       lecturerName: user.name,
+      isMultiLecturerGroup: isMulti,
+      displayLecturerName: isMulti ? MULTI_LECTURER_LABEL : user.name,
       period: selectedPeriod,
       semester,
       isRemidi,
@@ -103,6 +130,25 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
       updatedAt: ''
     };
   }, [activeSubject, selectedYearId, selectedPeriod, user.id, user.name, dataVersion]);
+
+  // Other classes' exam papers belonging to this lecturer in the same period (for quick copying uniform questions)
+  const copyablePapers = useMemo(() => {
+    if (!activeSubject || !selectedYearId) return [];
+    const list: ExamPaperRecord[] = [];
+    for (const sub of periodSubjects) {
+      if (sub.id === activeSubject.id) continue;
+      const p = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+      if (p && p.questions.length > 0) {
+        list.push(p);
+      }
+    }
+    return list.sort((a, b) => {
+      const aSame = a.subjectCode === activeSubject.subjectCode ? 0 : 1;
+      const bSame = b.subjectCode === activeSubject.subjectCode ? 0 : 1;
+      if (aSame !== bSame) return aSame - bSame;
+      return a.className.localeCompare(b.className, 'ar');
+    });
+  }, [activeSubject, periodSubjects, selectedYearId, selectedPeriod, dataVersion]);
 
   const isLockedForLecturer = useMemo(() => {
     if (!currentPaper) return true;
@@ -147,10 +193,41 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
     showSuccess('تم تسجيل طلب فتح التعديل بنجاح وبانتظار موافقة مسؤول الأسئلة.');
   };
 
+  // Period Selector Dropdown (always accessible even when selected period has no subjects)
+  const periodSelectorNode = (
+    <div className="flex items-center bg-slate-50 border border-slate-200/90 rounded-xl px-3 h-9 w-full">
+      <span className="text-[11px] font-bold text-slate-400 ml-1.5 shrink-0">الفترة:</span>
+      <select
+        value={selectedPeriod}
+        onChange={e => setSelectedPeriod(e.target.value as ExamPeriodType)}
+        className="bg-transparent text-xs font-extrabold text-slate-900 focus:outline-none cursor-pointer w-full truncate"
+        aria-label="فترة الاختبار"
+      >
+        {EXAM_PERIOD_OPTIONS.map(opt => {
+          const isOpen = isExamPeriodInputOpen(selectedYearId, opt.id);
+          return (
+            <option key={opt.id} value={opt.id}>
+              {opt.label} {!isOpen ? '(مغلق)' : ''}
+            </option>
+          );
+        })}
+      </select>
+    </div>
+  );
+
   if (!currentPaper) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-slate-500 text-sm font-bold font-tajawal" dir="rtl">
-        لا توجد مقررات مسندة إليك في هذا العام الجامعي.
+      <div className="space-y-3 font-tajawal" dir="rtl">
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="text-xs font-extrabold text-slate-700">اختر فترة الاختبار لعرض المقررات المسندة إليك لإعداد الأسئلة:</div>
+          <div className="w-full sm:w-64">{periodSelectorNode}</div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-slate-500 text-sm font-bold space-y-1.5">
+          <div>لا توجد أوراق أسئلة مسندة إليك في هذه الفترة الدراسية.</div>
+          <div className="text-xs font-normal text-slate-400">
+            (ملاحظة: في المقررات ذات المجموعات المتعددة، يتولى المدرس الأساسي للمقرر إعداد ورقة الاختبار الموحدة باسم «{MULTI_LECTURER_LABEL}»، كما يمكنك تبديل الفترة بين الفصل الأول والفصل الثاني أعلاه.)
+          </div>
+        </div>
       </div>
     );
   }
@@ -165,7 +242,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
         className="bg-transparent text-xs font-extrabold text-slate-900 focus:outline-none cursor-pointer w-full truncate"
         aria-label="اختر المقرر"
       >
-        {subjects.map(sub => {
+        {periodSubjects.map(sub => {
           const p = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
           const statusSuffix =
             p && p.questions.length > 0
@@ -183,31 +260,10 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
                 ? ' [مرسلة]'
                 : ' [مسودة]'
               : '';
+          const multiTag = sub.isMultiLecturerGroup ? ` (${MULTI_LECTURER_LABEL})` : '';
           return (
             <option key={sub.id} value={sub.id}>
-              {sub.subjectName} — {sub.className} ({sub.classId.endsWith('_F') ? 'بنات' : 'بنين'}){statusSuffix}
-            </option>
-          );
-        })}
-      </select>
-    </div>
-  );
-
-  // Period Selector Dropdown (Full-width on mobile < 640px)
-  const periodSelectorNode = (
-    <div className="flex items-center bg-slate-50 border border-slate-200/90 rounded-xl px-3 h-9 w-full">
-      <span className="text-[11px] font-bold text-slate-400 ml-1.5 shrink-0">الفترة:</span>
-      <select
-        value={selectedPeriod}
-        onChange={e => setSelectedPeriod(e.target.value as ExamPeriodType)}
-        className="bg-transparent text-xs font-extrabold text-slate-900 focus:outline-none cursor-pointer w-full truncate"
-        aria-label="فترة الاختبار"
-      >
-        {EXAM_PERIOD_OPTIONS.map(opt => {
-          const isOpen = isExamPeriodInputOpen(selectedYearId, opt.id);
-          return (
-            <option key={opt.id} value={opt.id}>
-              {opt.label} {!isOpen ? '(مغلق)' : ''}
+              {sub.subjectName} — {sub.className} ({sub.classId.endsWith('_F') ? 'بنات' : 'بنين'}){multiTag}{statusSuffix}
             </option>
           );
         })}
@@ -251,6 +307,7 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
         isAdminMode={false}
         subjectSelector={subjectSelectorNode}
         periodSelector={periodSelectorNode}
+        copyablePapers={copyablePapers}
         onSaveDraft={handleLecturerSaveDraft}
         onAutoSaveDraft={handleLecturerAutoSaveDraft}
         onSubmitFinal={handleLecturerSubmitFinal}
@@ -259,4 +316,3 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
     </div>
   );
 };
-

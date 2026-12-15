@@ -199,7 +199,7 @@ export const SinglePageA4PreviewCard: React.FC<SinglePageA4PreviewCardProps> = (
               <span className="bg-slate-100 font-bold px-1.5 py-0.5 border-l border-slate-900 shrink-0">
                 مدرس المادة:
               </span>
-              <span className="font-bold px-1.5 py-0.5 truncate">{paper.lecturerName || '—'}</span>
+              <span className="font-bold px-1.5 py-0.5 truncate">{paper.displayLecturerName || paper.lecturerName || '—'}</span>
             </div>
             <div className="flex">
               <span className="bg-slate-100 font-bold px-1.5 py-0.5 border-l border-slate-900 shrink-0">

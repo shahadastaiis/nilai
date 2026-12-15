@@ -15,6 +15,7 @@ import {
   StudentAcademicHistory,
   StudentEnrollment,
   StudentGradeView,
+  SubjectStudentLecturer,
   SubjectView,
   User,
   UserStatus
@@ -22,6 +23,52 @@ import {
 import { apiGet, enqueueMutation } from './apiClient';
 import { normalizeGender, safeString } from './roleHelpers';
 import { notifyListeners, store } from './store';
+
+export const MULTI_LECTURER_LABEL = 'مجموعة المدرسين';
+
+export const getEffectiveClassSubjectLecturer = (cs: ClassSubject, semester: 1 | 2): string => {
+  if (semester === 2 && cs.lecturerIdSem2 && safeString(cs.lecturerIdSem2) !== '') {
+    return safeString(cs.lecturerIdSem2);
+  }
+  return safeString(cs.lecturerId);
+};
+
+export const isMultiLecturerClassSubject = (classSubjectId: string): boolean => {
+  const cleanId = safeString(classSubjectId);
+  if (!cleanId) return false;
+  return store.subjectStudentLecturers.some((ssl) => ssl.classSubjectId === cleanId);
+};
+
+export const getEffectiveStudentLecturer = (
+  cs: ClassSubject,
+  enrollmentId: string,
+  studentId: string,
+  semester: 1 | 2
+): string => {
+  const ssl = store.subjectStudentLecturers.find(
+    (x) =>
+      x.classSubjectId === cs.id &&
+      (x.enrollmentId === enrollmentId || (studentId && x.studentId === studentId))
+  );
+  if (ssl) {
+    if (semester === 2 && ssl.lecturerIdSem2 && safeString(ssl.lecturerIdSem2) !== '') {
+      return safeString(ssl.lecturerIdSem2);
+    }
+    return safeString(ssl.lecturerId);
+  }
+  return getEffectiveClassSubjectLecturer(cs, semester);
+};
+
+export const getSubjectStudentLecturers = (
+  yearId?: string,
+  masterSubjectId?: string
+): SubjectStudentLecturer[] => {
+  return store.subjectStudentLecturers.filter((r) => {
+    if (yearId && r.academicYearId !== yearId) return false;
+    if (masterSubjectId && r.masterSubjectId !== masterSubjectId) return false;
+    return true;
+  });
+};
 
 export const generateId = () => Math.random().toString(36).slice(2, 11);
 
@@ -86,14 +133,17 @@ const joinClassSubject = (cs: ClassSubject): SubjectView => {
   const cls = store.classes.find((c) => c.id === cs.classId);
   return {
     id: cs.id,
+    masterSubjectId: cs.masterSubjectId,
     subjectName: master ? master.name : 'Unknown Subject',
     subjectCode: master ? master.id : '???',
     sks: master ? master.sks : 0,
     className: cls ? cls.name : 'Unknown Class',
     classId: cs.classId,
     lecturerId: cs.lecturerId,
+    lecturerIdSem2: cs.lecturerIdSem2,
     academicYearId: cls ? cls.academicYearId : '',
-    status: cs.status
+    status: cs.status,
+    isMultiLecturerGroup: isMultiLecturerClassSubject(cs.id)
   };
 };
 
@@ -134,8 +184,18 @@ export const getGradeEditRequests = async (yearId?: string): Promise<GradeEditRe
   return [...store.gradeEditRequests];
 };
 
-export const getSubjectEditRequests = (classSubjectId: string): GradeEditRequest[] =>
-  store.gradeEditRequests.filter((r) => r.classSubjectId === classSubjectId);
+export const getSubjectEditRequests = (
+  classSubjectIdOrList: string | string[],
+  lecturerId?: string
+): GradeEditRequest[] => {
+  const csIds = Array.isArray(classSubjectIdOrList) ? classSubjectIdOrList : [classSubjectIdOrList];
+  const csSet = new Set(csIds.filter(Boolean));
+  return store.gradeEditRequests.filter((r) => {
+    if (!csSet.has(r.classSubjectId)) return false;
+    if (lecturerId && r.lecturerId !== lecturerId) return false;
+    return true;
+  });
+};
 
 export const submitGradeEditRequest = async (
   classSubjectId: string,
@@ -148,6 +208,7 @@ export const submitGradeEditRequest = async (
   const existing = store.gradeEditRequests.find(
     (r) =>
       r.classSubjectId === classSubjectId &&
+      r.lecturerId === lecturerId &&
       Boolean(r.isRemidi) === Boolean(isRemidi) &&
       (isRemidi || r.semester === semester) &&
       r.status === 'PENDING'
@@ -195,7 +256,7 @@ export const deleteGradeEditRequest = async (requestId: string): Promise<void> =
 export const saveSubjectSemesterGrades = async (
   classSubjectId: string,
   semester: 1 | 2,
-  _lecturerId: string,
+  lecturerId: string,
   newGrades: GradeRecord[]
 ): Promise<void> => {
   const mergedRecords: GradeRecord[] = newGrades.map((ng) => {
@@ -230,7 +291,9 @@ export const saveSubjectSemesterGrades = async (
     };
   });
 
+  const involvedCsIds = new Set<string>([classSubjectId]);
   for (const rec of mergedRecords) {
+    involvedCsIds.add(rec.classSubjectId);
     const idx = store.grades.findIndex(
       (g) => g.enrollmentId === rec.enrollmentId && g.classSubjectId === rec.classSubjectId
     );
@@ -240,7 +303,8 @@ export const saveSubjectSemesterGrades = async (
 
   const activeReqs = store.gradeEditRequests.filter(
     (r) =>
-      r.classSubjectId === classSubjectId &&
+      involvedCsIds.has(r.classSubjectId) &&
+      (!lecturerId || r.lecturerId === lecturerId) &&
       !r.isRemidi &&
       r.semester === semester &&
       r.status === 'APPROVED'
@@ -368,7 +432,8 @@ export const createClass = async (name: string, yearId: string, gender: 'MALE' |
 export const createSubjectAssignment = async (
   masterSubjectId: string,
   lecturerId: string,
-  classId: string
+  classId: string,
+  lecturerIdSem2?: string
 ) => {
   const newId = generateClassSubjectId(classId, masterSubjectId);
   const exists = store.classSubjects.find(
@@ -376,10 +441,12 @@ export const createSubjectAssignment = async (
   );
   if (exists) throw new Error('Subject already assigned to this class');
 
+  const cleanSem2 = safeString(lecturerIdSem2);
   const newSub: ClassSubject = {
     id: newId,
     masterSubjectId,
     lecturerId,
+    lecturerIdSem2: cleanSem2 && cleanSem2 !== lecturerId ? cleanSem2 : undefined,
     classId,
     status: GradeStatus.DRAFT
   };
@@ -388,8 +455,84 @@ export const createSubjectAssignment = async (
   await postData('CREATE_GENERIC', { sheet: 'class_subjects', data: [newSub] });
 };
 
+export const updateClassSubject = async (
+  id: string,
+  updates: { lecturerId?: string; lecturerIdSem2?: string }
+): Promise<void> => {
+  const target = store.classSubjects.find((cs) => cs.id === id);
+  if (!target) throw new Error('لم يتم العثور على المقرر');
+
+  const nextLec1 = updates.lecturerId !== undefined && safeString(updates.lecturerId) !== ''
+    ? safeString(updates.lecturerId)
+    : target.lecturerId;
+  const rawLec2 = updates.lecturerIdSem2 !== undefined ? safeString(updates.lecturerIdSem2) : safeString(target.lecturerIdSem2);
+  const nextLec2 = rawLec2 && rawLec2.toLowerCase() !== nextLec1.toLowerCase() ? rawLec2 : undefined;
+
+  target.lecturerId = nextLec1;
+  target.lecturerIdSem2 = nextLec2;
+  notifyListeners();
+
+  await postData('UPDATE_CLASS_SUBJECT', {
+    id: target.id,
+    lecturerId: nextLec1,
+    lecturerIdSem2: nextLec2 || ''
+  });
+};
+
+export const saveSubjectStudentLecturers = async (payload: {
+  academicYearId: string;
+  masterSubjectId: string;
+  classSubjectIds: string[];
+  assignments: Array<{
+    academicYearId: string;
+    masterSubjectId: string;
+    classSubjectId: string;
+    enrollmentId: string;
+    studentId: string;
+    lecturerId: string;
+    lecturerIdSem2?: string;
+  }>;
+}): Promise<void> => {
+  const csIdSet = new Set(payload.classSubjectIds.map((c) => safeString(c)).filter(Boolean));
+  const nowIso = new Date().toISOString();
+  const normalized: SubjectStudentLecturer[] = payload.assignments
+    .filter((a) => safeString(a.classSubjectId) && safeString(a.enrollmentId) && safeString(a.lecturerId))
+    .map((a) => {
+      const csId = safeString(a.classSubjectId);
+      const enrId = safeString(a.enrollmentId);
+      const lec1 = safeString(a.lecturerId);
+      const rawLec2 = safeString(a.lecturerIdSem2);
+      const lec2 = rawLec2 && rawLec2.toLowerCase() !== lec1.toLowerCase() ? rawLec2 : undefined;
+      csIdSet.add(csId);
+      return {
+        id: `SSL_${csId}_${enrId}`,
+        academicYearId: safeString(a.academicYearId || payload.academicYearId),
+        masterSubjectId: safeString(a.masterSubjectId || payload.masterSubjectId),
+        classSubjectId: csId,
+        enrollmentId: enrId,
+        studentId: safeString(a.studentId),
+        lecturerId: lec1,
+        lecturerIdSem2: lec2,
+        updatedAt: nowIso
+      };
+    });
+
+  store.subjectStudentLecturers = [
+    ...store.subjectStudentLecturers.filter((r) => !csIdSet.has(r.classSubjectId)),
+    ...normalized
+  ];
+  notifyListeners();
+
+  await postData('SAVE_SUBJECT_STUDENT_LECTURERS', {
+    academicYearId: payload.academicYearId,
+    masterSubjectId: payload.masterSubjectId,
+    classSubjectIds: Array.from(csIdSet),
+    assignments: normalized
+  });
+};
+
 export const bulkCreateSubjectAssignments = async (
-  assignments: { masterSubjectId: string; lecturerId: string; classId: string }[]
+  assignments: { masterSubjectId: string; lecturerId: string; classId: string; lecturerIdSem2?: string }[]
 ) => {
   if (assignments.length === 0) return;
 
@@ -400,10 +543,12 @@ export const bulkCreateSubjectAssignments = async (
       (cs) => cs.id === id || (cs.classId === a.classId && cs.masterSubjectId === a.masterSubjectId)
     );
     if (!exists) {
+      const cleanSem2 = safeString(a.lecturerIdSem2);
       validAssignments.push({
         id,
         masterSubjectId: a.masterSubjectId,
         lecturerId: a.lecturerId,
+        lecturerIdSem2: cleanSem2 && cleanSem2 !== a.lecturerId ? cleanSem2 : undefined,
         classId: a.classId,
         status: GradeStatus.DRAFT
       });
@@ -527,17 +672,26 @@ export const getSemesterUninputtedSubjectsByClass = (
     for (const cs of assignedSubjects) {
       totalSubjectsCount++;
       const master = masterMap.get(cs.masterSubjectId);
-      const lecturer = userMap.get(cs.lecturerId);
+      const effLecId = getEffectiveClassSubjectLecturer(cs, semester);
+      const lecturer = userMap.get(effLecId);
+      const isGroupCs = isMultiLecturerClassSubject(cs.id);
 
       let gradedCount = 0;
+      const missingLecNames = new Set<string>();
       for (const enr of classEnrollments) {
         const g = store.grades.find((gr) => gr.enrollmentId === enr.id && gr.classSubjectId === cs.id);
-        if (g) {
-          const isSub =
-            semester === 1
+        const isSub = Boolean(
+          g &&
+            (semester === 1
               ? Boolean(g.sem1_submitted) || Number(g.sem1_uts || 0) + Number(g.sem1_uas || 0) > 0
-              : Boolean(g.sem2_submitted) || Number(g.sem2_uts || 0) + Number(g.sem2_uas || 0) > 0;
-          if (isSub) gradedCount++;
+              : Boolean(g.sem2_submitted) || Number(g.sem2_uts || 0) + Number(g.sem2_uas || 0) > 0)
+        );
+        if (isSub) {
+          gradedCount++;
+        } else if (isGroupCs) {
+          const stuLecId = getEffectiveStudentLecturer(cs, enr.id, enr.studentId, semester);
+          const stuLec = userMap.get(stuLecId);
+          missingLecNames.add(stuLec ? stuLec.name : stuLecId);
         }
       }
 
@@ -546,12 +700,19 @@ export const getSemesterUninputtedSubjectsByClass = (
         inputtedInClass++;
       } else {
         missingSubjectsCount++;
+        const displayMissingLecturer = isGroupCs
+          ? missingLecNames.size > 0
+            ? `${MULTI_LECTURER_LABEL} (${Array.from(missingLecNames).join('، ')})`
+            : MULTI_LECTURER_LABEL
+          : lecturer
+            ? lecturer.name
+            : effLecId;
         missingSubjects.push({
           classSubjectId: cs.id,
           subjectName: master ? master.name : cs.masterSubjectId,
           subjectCode: master ? master.id : cs.masterSubjectId,
-          lecturerId: cs.lecturerId,
-          lecturerName: lecturer ? lecturer.name : cs.lecturerId,
+          lecturerId: effLecId,
+          lecturerName: displayMissingLecturer,
           gradedCount,
           totalStudents: classEnrollments.length
         });
@@ -609,51 +770,249 @@ export const toggleSemesterStatus = async (yearId: string, sem: 1 | 2, val: bool
 };
 
 export const getLecturerSubjects = async (lecturerId: string, yearId: string): Promise<SubjectView[]> => {
-  const yearClassIds = store.classes.filter((c) => c.academicYearId === yearId).map((c) => c.id);
-  const raw = store.classSubjects.filter((cs) => cs.lecturerId === lecturerId && yearClassIds.includes(cs.classId));
-  return raw.map(joinClassSubject);
+  const classesInYear = store.classes.filter((c) => c.academicYearId === yearId);
+  const classMap = new Map(classesInYear.map((c) => [c.id, c]));
+  const yearClassIds = new Set(classesInYear.map((c) => c.id));
+  const csInYear = store.classSubjects.filter((cs) => yearClassIds.has(cs.classId));
+  const csMap = new Map(csInYear.map((cs) => [cs.id, cs]));
+  const masterMap = new Map(store.masterSubjects.map((m) => [m.id, m]));
+
+  const results: SubjectView[] = [];
+  const handledCsIdsByGroup = new Set<string>();
+
+  // 1. Kumpulkan kelompok pengampu (subject_student_lecturers) milik dosen ini, digabung per (masterSubjectId, gender)
+  const mySslInYear = store.subjectStudentLecturers.filter((ssl) => {
+    if (!csMap.has(ssl.classSubjectId)) return false;
+    return ssl.lecturerId === lecturerId || ssl.lecturerIdSem2 === lecturerId;
+  });
+
+  const groupsByKey = new Map<string, SubjectStudentLecturer[]>();
+  mySslInYear.forEach((ssl) => {
+    const cs = csMap.get(ssl.classSubjectId);
+    const cls = cs ? classMap.get(cs.classId) : undefined;
+    const gender = cls ? normalizeGender(cls.gender) : 'MALE';
+    const key = `${ssl.masterSubjectId}__${gender}`;
+    const list = groupsByKey.get(key) || [];
+    list.push(ssl);
+    groupsByKey.set(key, list);
+  });
+
+  groupsByKey.forEach((rows, key) => {
+    const [masterSubjectId, gender] = key.split('__');
+    const master = masterMap.get(masterSubjectId);
+    const uniqueCsIds = Array.from(new Set(rows.map((r) => r.classSubjectId)));
+    uniqueCsIds.forEach((id) => handledCsIdsByGroup.add(id));
+
+    const involvedClasses: Class[] = [];
+    const seenClassIds = new Set<string>();
+    uniqueCsIds.forEach((csId) => {
+      const cs = csMap.get(csId);
+      const cls = cs ? classMap.get(cs.classId) : undefined;
+      if (cls && !seenClassIds.has(cls.id)) {
+        seenClassIds.add(cls.id);
+        involvedClasses.push(cls);
+      }
+    });
+
+    const canS1 = rows.some((r) => r.lecturerId === lecturerId);
+    const canS2 = rows.some((r) => (r.lecturerIdSem2 || r.lecturerId) === lecturerId);
+    const allowedSemesters: (1 | 2)[] = [];
+    if (canS1) allowedSemesters.push(1);
+    if (canS2) allowedSemesters.push(2);
+
+    const uniqueStudents = new Set(rows.map((r) => r.enrollmentId));
+    const allPublished = uniqueCsIds.every((id) => csMap.get(id)?.status === GradeStatus.PUBLISHED);
+    const classLabel =
+      involvedClasses.length > 1
+        ? `${involvedClasses.map((c) => c.name).join(' + ')} (مجموعتي)`
+        : involvedClasses.length === 1
+          ? `${involvedClasses[0].name} — مجموعتي`
+          : 'مجموعتي';
+
+    results.push({
+      id: `GROUP_${yearId}_${masterSubjectId}_${gender}`,
+      masterSubjectId,
+      subjectName: master ? master.name : masterSubjectId,
+      subjectCode: master ? master.id : masterSubjectId,
+      sks: master ? master.sks : 0,
+      className: classLabel,
+      classId: involvedClasses[0]?.id || '',
+      lecturerId,
+      academicYearId: yearId,
+      status: allPublished ? GradeStatus.PUBLISHED : GradeStatus.DRAFT,
+      isGroupView: true,
+      groupClassSubjectIds: uniqueCsIds,
+      allowedSemesters,
+      isMultiLecturerGroup: true,
+      groupStudentCount: uniqueStudents.size
+    });
+  });
+
+  // 2. Mata kuliah reguler (termasuk yang diganti pengampunya pada Semester 2)
+  csInYear.forEach((cs) => {
+    const canS1 = getEffectiveClassSubjectLecturer(cs, 1) === lecturerId;
+    const canS2 = getEffectiveClassSubjectLecturer(cs, 2) === lecturerId;
+    if (!canS1 && !canS2) return;
+
+    // Jika matkul ini sudah dibagi ke kelompok multi-dosen:
+    if (isMultiLecturerClassSubject(cs.id)) {
+      // Jika dosen ini sudah punya kartu kelompok untuk matkul ini, jangan duplikat
+      if (handledCsIdsByGroup.has(cs.id)) return;
+      // Cek apakah masih ada mahasiswa yang belum masuk kelompok mana pun
+      const assignedEnrIds = new Set(
+        store.subjectStudentLecturers.filter((x) => x.classSubjectId === cs.id).map((x) => x.enrollmentId)
+      );
+      const hasUnassigned = store.enrollments.some((e) => e.classId === cs.classId && !assignedEnrIds.has(e.id));
+      if (!hasUnassigned) return;
+    }
+
+    const allowedSemesters: (1 | 2)[] = [];
+    if (canS1) allowedSemesters.push(1);
+    if (canS2) allowedSemesters.push(2);
+
+    results.push({
+      ...joinClassSubject(cs),
+      allowedSemesters
+    });
+  });
+
+  return results;
+};
+
+export interface ClassStudentGradeRow {
+  student: User;
+  grade: GradeRecord;
+  className?: string;
+  classSubjectId?: string;
+  canEditSem1?: boolean;
+  canEditSem2?: boolean;
+}
+
+const buildNormalizedGradeRecord = (enrollmentId: string, classSubjectId: string): GradeRecord => {
+  const existing = store.grades.find(
+    (g) => g.enrollmentId === enrollmentId && g.classSubjectId === classSubjectId
+  );
+  if (!existing) {
+    return {
+      enrollmentId,
+      classSubjectId,
+      sem1_uts: 0,
+      sem1_uas: 0,
+      sem1_input_type: 'COMPONENT',
+      sem1_submitted: false,
+      sem2_uts: 0,
+      sem2_uas: 0,
+      sem2_input_type: 'COMPONENT',
+      sem2_submitted: false
+    };
+  }
+  const hasLegacySem1 =
+    Boolean(existing.sem1_submitted) || Number(existing.sem1_uts || 0) + Number(existing.sem1_uas || 0) > 0;
+  const hasLegacySem2 =
+    Boolean(existing.sem2_submitted) || Number(existing.sem2_uts || 0) + Number(existing.sem2_uas || 0) > 0;
+  return {
+    ...existing,
+    sem1_input_type: existing.sem1_input_type || 'COMPONENT',
+    sem2_input_type: existing.sem2_input_type || 'COMPONENT',
+    sem1_submitted: hasLegacySem1,
+    sem2_submitted: hasLegacySem2
+  };
 };
 
 export const getClassStudents = async (
-  classSubjectId: string
-): Promise<{ student: User; grade: GradeRecord }[]> => {
+  subjectOrId: string | SubjectView,
+  lecturerId?: string,
+  semester?: 1 | 2
+): Promise<ClassStudentGradeRow[]> => {
+  const classMap = new Map(store.classes.map((c) => [c.id, c]));
+  const userMap = new Map(store.users.map((u) => [u.id, u]));
+
+  // Mode Kelompok Multi-Dosen (1 kelas terpecah atau lintas kelas seperti Tamhidi 1 + Tamhidi 2)
+  if (typeof subjectOrId !== 'string' && subjectOrId.isGroupView && subjectOrId.groupClassSubjectIds) {
+    const csIdSet = new Set(subjectOrId.groupClassSubjectIds);
+    const targetLecId = lecturerId || subjectOrId.lecturerId;
+    const rows: ClassStudentGradeRow[] = [];
+
+    const matchingSsl = store.subjectStudentLecturers.filter((ssl) => {
+      if (!csIdSet.has(ssl.classSubjectId)) return false;
+      const canS1 = ssl.lecturerId === targetLecId;
+      const canS2 = (ssl.lecturerIdSem2 || ssl.lecturerId) === targetLecId;
+      if (semester === 1) return canS1;
+      if (semester === 2) return canS2;
+      return canS1 || canS2;
+    });
+
+    const seenKeys = new Set<string>();
+    matchingSsl.forEach((ssl) => {
+      const key = `${ssl.classSubjectId}__${ssl.enrollmentId}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+
+      const enr = store.enrollments.find((e) => e.id === ssl.enrollmentId);
+      const student = userMap.get(enr ? enr.studentId : ssl.studentId);
+      if (!student) return;
+      const cs = store.classSubjects.find((x) => x.id === ssl.classSubjectId);
+      const cls = cs ? classMap.get(cs.classId) : enr ? classMap.get(enr.classId) : undefined;
+
+      rows.push({
+        student,
+        grade: buildNormalizedGradeRecord(ssl.enrollmentId, ssl.classSubjectId),
+        className: cls?.name,
+        classSubjectId: ssl.classSubjectId,
+        canEditSem1: ssl.lecturerId === targetLecId,
+        canEditSem2: (ssl.lecturerIdSem2 || ssl.lecturerId) === targetLecId
+      });
+    });
+
+    rows.sort((a, b) => {
+      const cCmp = (a.className || '').localeCompare(b.className || '');
+      if (cCmp !== 0) return cCmp;
+      return a.student.name.localeCompare(b.student.name);
+    });
+    return rows;
+  }
+
+  const classSubjectId = typeof subjectOrId === 'string' ? subjectOrId : subjectOrId.id;
   const cs = store.classSubjects.find((x) => x.id === classSubjectId);
   if (!cs) return [];
 
+  const cls = classMap.get(cs.classId);
+  const isGroupCs = isMultiLecturerClassSubject(cs.id);
   const enrollments = store.enrollments.filter((e) => e.classId === cs.classId);
+
   return enrollments
-    .map((enr) => {
-      const student = store.users.find((u) => u.id === enr.studentId);
+    .map((enr): ClassStudentGradeRow | null => {
+      const student = userMap.get(enr.studentId);
       if (!student) return null;
 
-      let grade = store.grades.find((g) => g.enrollmentId === enr.id && g.classSubjectId === classSubjectId);
-      if (!grade) {
-        grade = {
-          enrollmentId: enr.id,
+      if (lecturerId) {
+        const canS1 = getEffectiveStudentLecturer(cs, enr.id, enr.studentId, 1) === lecturerId;
+        const canS2 = getEffectiveStudentLecturer(cs, enr.id, enr.studentId, 2) === lecturerId;
+        if (isGroupCs) {
+          if (semester === 1 && !canS1) return null;
+          if (semester === 2 && !canS2) return null;
+          if (!semester && !canS1 && !canS2) return null;
+        }
+        return {
+          student,
+          grade: buildNormalizedGradeRecord(enr.id, classSubjectId),
+          className: cls?.name || '',
           classSubjectId,
-          sem1_uts: 0,
-          sem1_uas: 0,
-          sem1_input_type: 'COMPONENT',
-          sem1_submitted: false,
-          sem2_uts: 0,
-          sem2_uas: 0,
-          sem2_input_type: 'COMPONENT',
-          sem2_submitted: false
-        };
-      } else {
-        const hasLegacySem1 = Boolean(grade.sem1_submitted) || Number(grade.sem1_uts || 0) + Number(grade.sem1_uas || 0) > 0;
-        const hasLegacySem2 = Boolean(grade.sem2_submitted) || Number(grade.sem2_uts || 0) + Number(grade.sem2_uas || 0) > 0;
-        grade = {
-          ...grade,
-          sem1_input_type: grade.sem1_input_type || 'COMPONENT',
-          sem2_input_type: grade.sem2_input_type || 'COMPONENT',
-          sem1_submitted: hasLegacySem1,
-          sem2_submitted: hasLegacySem2
+          canEditSem1: canS1,
+          canEditSem2: canS2
         };
       }
-      return { student, grade: { ...grade } };
+
+      return {
+        student,
+        grade: buildNormalizedGradeRecord(enr.id, classSubjectId),
+        className: cls?.name || '',
+        classSubjectId,
+        canEditSem1: true,
+        canEditSem2: true
+      };
     })
-    .filter((x): x is { student: User; grade: GradeRecord } => x !== null);
+    .filter((x): x is ClassStudentGradeRow => x !== null);
 };
 
 export const getStudentGrades = async (
@@ -673,7 +1032,18 @@ export const getStudentGrades = async (
     const classSubjects = store.classSubjects.filter((cs) => cs.classId === enr.classId);
     for (const cs of classSubjects) {
       const master = store.masterSubjects.find((m) => m.id === cs.masterSubjectId);
-      const lecturer = store.users.find((u) => u.id === cs.lecturerId);
+      const lec1Id = getEffectiveStudentLecturer(cs, enr.id, studentId, 1);
+      const lec2Id = getEffectiveStudentLecturer(cs, enr.id, studentId, 2);
+      const lec1 = store.users.find((u) => u.id === lec1Id);
+      const lec2 = store.users.find((u) => u.id === lec2Id);
+      const lecturerName =
+        lec1Id !== lec2Id && lec1 && lec2
+          ? `${lec1.name} / ${lec2.name}`
+          : lec1
+            ? lec1.name
+            : lec2
+              ? lec2.name
+              : 'Unknown';
       const grade = store.grades.find((g) => g.enrollmentId === enr.id && g.classSubjectId === cs.id);
 
       let s1 = grade ? grade.sem1_uts + grade.sem1_uas : 0;
@@ -717,7 +1087,7 @@ export const getStudentGrades = async (
         subjectName: master ? master.name : 'Unknown',
         subjectCode: master ? master.id : '???',
         sks: master ? master.sks : 0,
-        lecturerName: lecturer ? lecturer.name : 'Unknown',
+        lecturerName,
         sem1_total: s1,
         sem2_total: s2,
         final_average: hasSem1 && hasSem2 ? (s1 + s2) / 2 : hasSem1 ? s1 : hasSem2 ? s2 : 0,

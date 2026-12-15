@@ -165,7 +165,7 @@ export const openSinglePageA4PrintWindow = (
               </tr>
               <tr>
                 <td class="meta-label">مدرس المادة:</td>
-                <td class="meta-value">${escapeHtml(paper.lecturerName)}</td>
+                <td class="meta-value">${escapeHtml(paper.displayLecturerName || paper.lecturerName)}</td>
                 <td class="meta-label">اسم الطالب:</td>
                 <td class="meta-value student-name-blank">&nbsp;</td>
               </tr>
@@ -858,7 +858,7 @@ export const openBulkA4PrintWindow = (
               </tr>
               <tr>
                 <td class="meta-label">مدرس المادة:</td>
-                <td class="meta-value">${escapeHtml(paper.lecturerName)}</td>
+                <td class="meta-value">${escapeHtml(paper.displayLecturerName || paper.lecturerName)}</td>
                 <td class="meta-label">اسم الطالب:</td>
                 <td class="meta-value student-name-blank">&nbsp;</td>
               </tr>

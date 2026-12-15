@@ -574,6 +574,7 @@ function filter_dataset_for_actor($fullData, $actor) {
     $masterSubjects = isset($fullData['master_subjects']) && is_array($fullData['master_subjects']) ? $fullData['master_subjects'] : array();
     $classes = isset($fullData['classes']) && is_array($fullData['classes']) ? $fullData['classes'] : array();
     $classSubjects = isset($fullData['class_subjects']) && is_array($fullData['class_subjects']) ? $fullData['class_subjects'] : array();
+    $sslRows = isset($fullData['subject_student_lecturers']) && is_array($fullData['subject_student_lecturers']) ? $fullData['subject_student_lecturers'] : array();
     $enrollments = isset($fullData['student_enrollments']) && is_array($fullData['student_enrollments']) ? $fullData['student_enrollments'] : array();
     $grades = isset($fullData['grades']) && is_array($fullData['grades']) ? $fullData['grades'] : array();
     $editRequests = isset($fullData['grade_edit_requests']) && is_array($fullData['grade_edit_requests']) ? $fullData['grade_edit_requests'] : array();
@@ -599,6 +600,7 @@ function filter_dataset_for_actor($fullData, $actor) {
             'master_subjects' => $masterSubjects,
             'classes' => $classes,
             'class_subjects' => $classSubjects,
+            'subject_student_lecturers' => $sslRows,
             'student_enrollments' => $enrollments,
             'grades' => $grades,
             'grade_edit_requests' => $editRequests,
@@ -682,12 +684,20 @@ function filter_dataset_for_actor($fullData, $actor) {
                 $filteredUsers[] = $su;
             }
         }
+        $filteredSsl = array();
+        foreach ($sslRows as $ssl) {
+            $csId = trim((string)(isset($ssl['classSubjectId']) ? $ssl['classSubjectId'] : ''));
+            if (isset($femaleCsIds[$csId])) {
+                $filteredSsl[] = $ssl;
+            }
+        }
         return array(
             'users' => $filteredUsers,
             'academic_years' => $academicYears,
             'master_subjects' => $masterSubjects,
             'classes' => $filteredClasses,
             'class_subjects' => $filteredCs,
+            'subject_student_lecturers' => $filteredSsl,
             'student_enrollments' => $filteredEnrollments,
             'grades' => $filteredGrades,
             'grade_edit_requests' => $filteredReqs,
@@ -741,12 +751,20 @@ function filter_dataset_for_actor($fullData, $actor) {
                 $filteredUsers[] = $su;
             }
         }
+        $filteredSsl = array();
+        foreach ($sslRows as $ssl) {
+            $csId = trim((string)(isset($ssl['classSubjectId']) ? $ssl['classSubjectId'] : ''));
+            if (isset($scopedCsIds[$csId])) {
+                $filteredSsl[] = $ssl;
+            }
+        }
         return array(
             'users' => $filteredUsers,
             'academic_years' => $academicYears,
             'master_subjects' => $masterSubjects,
             'classes' => $filteredClasses,
             'class_subjects' => $filteredCs,
+            'subject_student_lecturers' => $filteredSsl,
             'student_enrollments' => array(),
             'grades' => array(),
             'grade_edit_requests' => array(),
@@ -757,20 +775,94 @@ function filter_dataset_for_actor($fullData, $actor) {
         );
     }
 
-    // 4. LECTURER (DOSEN): Hanya mata kuliah yang diampu, mahasiswa di kelasnya, nilai kelasnya, & soalnya sendiri
+    // 4. LECTURER (DOSEN): Hanya mata kuliah yang diampu (Sem 1 / Sem 2 / Kelompok Halaqah), mahasiswa miliknya, & soal miliknya
     if ($role === 'LECTURER') {
+        $directCsIds = array();
+        $groupCsIds = array();
+        $myGroupEnrollByCs = array();
+        $myGroupStudentByCs = array();
+        $allSslCsIds = array();
+        $mySslRows = array();
+
+        foreach ($sslRows as $ssl) {
+            $csId = trim((string)(isset($ssl['classSubjectId']) ? $ssl['classSubjectId'] : ''));
+            if ($csId !== '') $allSslCsIds[$csId] = true;
+            $lec1 = strtolower(trim((string)(isset($ssl['lecturerId']) ? $ssl['lecturerId'] : '')));
+            $lec2 = strtolower(trim((string)(isset($ssl['lecturerIdSem2']) ? $ssl['lecturerIdSem2'] : '')));
+            if ($lec1 === $uidLower || $lec2 === $uidLower) {
+                $enrId = trim((string)(isset($ssl['enrollmentId']) ? $ssl['enrollmentId'] : ''));
+                $stuIdLower = strtolower(trim((string)(isset($ssl['studentId']) ? $ssl['studentId'] : '')));
+                $groupCsIds[$csId] = true;
+                if (!isset($myGroupEnrollByCs[$csId])) $myGroupEnrollByCs[$csId] = array();
+                if (!isset($myGroupStudentByCs[$csId])) $myGroupStudentByCs[$csId] = array();
+                if ($enrId !== '') $myGroupEnrollByCs[$csId][$enrId] = true;
+                if ($stuIdLower !== '') $myGroupStudentByCs[$csId][$stuIdLower] = true;
+                $mySslRows[] = $ssl;
+            }
+        }
+
         $myCsIds = array();
         $myClassIds = array();
+        $directClassIds = array();
         $filteredCs = array();
         foreach ($classSubjects as $cs) {
-            if (strtolower(trim((string)(isset($cs['lecturerId']) ? $cs['lecturerId'] : ''))) === $uidLower) {
-                $csId = trim((string)$cs['id']);
-                $cid = trim((string)$cs['classId']);
+            $csId = trim((string)$cs['id']);
+            $cid = trim((string)$cs['classId']);
+            $lec1 = strtolower(trim((string)(isset($cs['lecturerId']) ? $cs['lecturerId'] : '')));
+            $lec2 = strtolower(trim((string)(isset($cs['lecturerIdSem2']) ? $cs['lecturerIdSem2'] : '')));
+            $isDirect = ($lec1 === $uidLower || $lec2 === $uidLower);
+            $isGroup = isset($groupCsIds[$csId]);
+            if ($isDirect || $isGroup) {
                 $myCsIds[$csId] = true;
                 $myClassIds[$cid] = true;
+                if ($isDirect) {
+                    $directCsIds[$csId] = true;
+                    // Jika matkul ini bukan multi-dosen, dosen punya akses penuh ke kelas tsb
+                    if (!isset($allSslCsIds[$csId])) {
+                        $directClassIds[$cid] = true;
+                    }
+                }
                 $filteredCs[] = $cs;
             }
         }
+
+        // Sertakan juga baris SSL milik matkul koordinator agar UI soal tahu matkul ini multi-dosen ("مجموعة المدرسين")
+        $filteredSsl = array();
+        $seenSslIds = array();
+        foreach ($mySslRows as $ssl) {
+            $sid = trim((string)(isset($ssl['id']) ? $ssl['id'] : ''));
+            if ($sid !== '' && !isset($seenSslIds[$sid])) {
+                $seenSslIds[$sid] = true;
+                $filteredSsl[] = $ssl;
+            }
+        }
+        foreach ($sslRows as $ssl) {
+            $csId = trim((string)(isset($ssl['classSubjectId']) ? $ssl['classSubjectId'] : ''));
+            $sid = trim((string)(isset($ssl['id']) ? $ssl['id'] : ''));
+            if (isset($directCsIds[$csId]) && $sid !== '' && !isset($seenSslIds[$sid])) {
+                $seenSslIds[$sid] = true;
+                $filteredSsl[] = $ssl;
+            }
+        }
+
+        // Kumpulkan semua enrollmentId yang berhak dilihat dosen ini
+        $allowedGroupEnrollIds = array();
+        foreach ($myGroupEnrollByCs as $csId => $enrSet) {
+            foreach ($enrSet as $eid => $_) {
+                $allowedGroupEnrollIds[$eid] = true;
+            }
+        }
+        // Untuk koordinator pada matkul multi-dosen, mahasiswa yang BELUM dipetakan ke siapa pun tetap terlihat oleh koordinator
+        $assignedEnrollByCs = array();
+        foreach ($sslRows as $ssl) {
+            $csId = trim((string)(isset($ssl['classSubjectId']) ? $ssl['classSubjectId'] : ''));
+            $enrId = trim((string)(isset($ssl['enrollmentId']) ? $ssl['enrollmentId'] : ''));
+            if ($csId !== '' && $enrId !== '') {
+                if (!isset($assignedEnrollByCs[$csId])) $assignedEnrollByCs[$csId] = array();
+                $assignedEnrollByCs[$csId][$enrId] = true;
+            }
+        }
+
         $filteredClasses = array();
         foreach ($classes as $c) {
             if (isset($myClassIds[trim((string)$c['id'])])) {
@@ -780,22 +872,47 @@ function filter_dataset_for_actor($fullData, $actor) {
         $myStudentIds = array();
         $filteredEnrollments = array();
         foreach ($enrollments as $enr) {
-            if (isset($myClassIds[trim((string)$enr['classId'])])) {
+            $cid = trim((string)$enr['classId']);
+            $enrId = trim((string)$enr['id']);
+            if (!isset($myClassIds[$cid])) continue;
+
+            $allowedEnr = isset($directClassIds[$cid]) || isset($allowedGroupEnrollIds[$enrId]);
+            if (!$allowedEnr) {
+                // Cek apakah ada directCsId di kelas ini yang memiliki mahasiswa belum dipetakan di SSL
+                foreach ($filteredCs as $cs) {
+                    $csId = trim((string)$cs['id']);
+                    if (trim((string)$cs['classId']) === $cid && isset($directCsIds[$csId])) {
+                        if (!isset($assignedEnrollByCs[$csId][$enrId])) {
+                            $allowedEnr = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if ($allowedEnr) {
                 $filteredEnrollments[] = $enr;
                 $myStudentIds[strtolower(trim((string)$enr['studentId']))] = true;
             }
         }
         $filteredGrades = array();
         foreach ($grades as $g) {
-            if (isset($myCsIds[trim((string)$g['classSubjectId'])])) {
+            $csId = trim((string)$g['classSubjectId']);
+            $enrId = trim((string)$g['enrollmentId']);
+            if (!isset($myCsIds[$csId])) continue;
+            if (isset($allSslCsIds[$csId])) {
+                $isMineInGroup = isset($myGroupEnrollByCs[$csId][$enrId]);
+                $isUnassignedForCoord = isset($directCsIds[$csId]) && !isset($assignedEnrollByCs[$csId][$enrId]);
+                if ($isMineInGroup || $isUnassignedForCoord) {
+                    $filteredGrades[] = $g;
+                }
+            } else {
                 $filteredGrades[] = $g;
             }
         }
         $filteredReqs = array();
         foreach ($editRequests as $r) {
             $reqLec = strtolower(trim((string)(isset($r['lecturerId']) ? $r['lecturerId'] : '')));
-            $csId = trim((string)(isset($r['classSubjectId']) ? $r['classSubjectId'] : ''));
-            if ($reqLec === $uidLower || isset($myCsIds[$csId])) {
+            if ($reqLec === $uidLower) {
                 $filteredReqs[] = $r;
             }
         }
@@ -810,8 +927,31 @@ function filter_dataset_for_actor($fullData, $actor) {
                 continue;
             }
             $csId = trim((string)(isset($rr['classSubjectId']) ? $rr['classSubjectId'] : ''));
+            if (strpos($rid, 'EXAMPAPER_') === 0) {
+                // Naskah soal HANYA untuk pengampu utama/koordinator (Sem 1 atau Sem 2), BUKAN anggota kelompok biasa
+                if (isset($directCsIds[$csId])) {
+                    $filteredRemidi[] = $rr;
+                }
+                continue;
+            }
             if (isset($myCsIds[$csId])) {
-                $filteredRemidi[] = $rr;
+                if (isset($allSslCsIds[$csId])) {
+                    $stuIdLower = strtolower(trim((string)(isset($rr['studentId']) ? $rr['studentId'] : '')));
+                    $isMineInGroup = isset($myGroupStudentByCs[$csId][$stuIdLower]);
+                    // Cek apakah mahasiswa belum dipetakan pada SSL dan dosen ini koordinator
+                    $hasAnySslForStu = false;
+                    foreach ($sslRows as $ssl) {
+                        if (trim((string)$ssl['classSubjectId']) === $csId && strtolower(trim((string)$ssl['studentId'])) === $stuIdLower) {
+                            $hasAnySslForStu = true;
+                            break;
+                        }
+                    }
+                    if ($isMineInGroup || (isset($directCsIds[$csId]) && !$hasAnySslForStu)) {
+                        $filteredRemidi[] = $rr;
+                    }
+                } else {
+                    $filteredRemidi[] = $rr;
+                }
             }
         }
         $filteredUsers = array();
@@ -828,6 +968,7 @@ function filter_dataset_for_actor($fullData, $actor) {
             'master_subjects' => $masterSubjects,
             'classes' => $filteredClasses,
             'class_subjects' => $filteredCs,
+            'subject_student_lecturers' => $filteredSsl,
             'student_enrollments' => $filteredEnrollments,
             'grades' => $filteredGrades,
             'grade_edit_requests' => $filteredReqs,
@@ -865,8 +1006,25 @@ function filter_dataset_for_actor($fullData, $actor) {
             $filteredCs[] = $cs;
             $myMasterSubjIds[trim((string)$cs['masterSubjectId'])] = true;
             $myLecturerIds[strtolower(trim((string)$cs['lecturerId']))] = true;
+            if (!empty($cs['lecturerIdSem2'])) {
+                $myLecturerIds[strtolower(trim((string)$cs['lecturerIdSem2']))] = true;
+            }
             if (strtoupper(trim((string)(isset($cs['status']) ? $cs['status'] : ''))) === 'PUBLISHED') {
                 $myPublishedCsIds[trim((string)$cs['id'])] = true;
+            }
+        }
+    }
+    $filteredSsl = array();
+    foreach ($sslRows as $ssl) {
+        $enrId = trim((string)(isset($ssl['enrollmentId']) ? $ssl['enrollmentId'] : ''));
+        $stuId = strtolower(trim((string)(isset($ssl['studentId']) ? $ssl['studentId'] : '')));
+        if (isset($myEnrollIds[$enrId]) || $stuId === $uidLower) {
+            $filteredSsl[] = $ssl;
+            if (!empty($ssl['lecturerId'])) {
+                $myLecturerIds[strtolower(trim((string)$ssl['lecturerId']))] = true;
+            }
+            if (!empty($ssl['lecturerIdSem2'])) {
+                $myLecturerIds[strtolower(trim((string)$ssl['lecturerIdSem2']))] = true;
             }
         }
     }
@@ -921,6 +1079,7 @@ function filter_dataset_for_actor($fullData, $actor) {
         'master_subjects' => $filteredMasters,
         'classes' => $filteredClasses,
         'class_subjects' => $filteredCs,
+        'subject_student_lecturers' => $filteredSsl,
         'student_enrollments' => $filteredEnrollments,
         'grades' => $filteredGrades,
         'grade_edit_requests' => array(),
@@ -1096,7 +1255,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $entity = isset($_GET['entity']) ? trim($_GET['entity']) : '';
         $allowedEntities = array(
             'users', 'academic_years', 'master_subjects', 'classes',
-            'class_subjects', 'student_enrollments', 'grades',
+            'class_subjects', 'subject_student_lecturers', 'student_enrollments', 'grades',
             'grade_edit_requests', 'remidi_settings', 'remidi_records', 'admin_whatsapp'
         );
         if (!in_array($entity, $allowedEntities, true)) {
@@ -1192,7 +1351,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 }
             }
         } elseif ($actor['role'] === 'LECTURER') {
-            $allowed = (strtolower(trim((string)$targetCs['lecturerId'])) === strtolower($actor['id']));
+            $actorLow = strtolower($actor['id']);
+            $lec1 = strtolower(trim((string)($targetCs['lecturerId'] ?? '')));
+            $lec2 = strtolower(trim((string)($targetCs['lecturerIdSem2'] ?? '')));
+            $allowed = ($lec1 === $actorLow || $lec2 === $actorLow);
+            if (!$allowed && isset($auth['dataset']['subject_student_lecturers']) && is_array($auth['dataset']['subject_student_lecturers'])) {
+                foreach ($auth['dataset']['subject_student_lecturers'] as $ssl) {
+                    if (trim((string)($ssl['classSubjectId'] ?? '')) === $classSubjectId) {
+                        $s1 = strtolower(trim((string)($ssl['lecturerId'] ?? '')));
+                        $s2 = strtolower(trim((string)($ssl['lecturerIdSem2'] ?? '')));
+                        if ($s1 === $actorLow || $s2 === $actorLow) {
+                            $allowed = true;
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if (!$allowed) {
             http_response_code(403);
@@ -1249,9 +1423,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 }
             }
         } elseif ($actor['role'] === 'LECTURER') {
+            $paperSem = intval($targetPaperRow['semester'] ?? 1);
+            if (!empty($targetPaperRow['notes'])) {
+                $parsedPaper = @json_decode((string)$targetPaperRow['notes'], true);
+                if (is_array($parsedPaper) && isset($parsedPaper['semester'])) {
+                    $paperSem = intval($parsedPaper['semester']);
+                }
+            }
+            $actorLow = strtolower($actor['id']);
             foreach ($auth['dataset']['class_subjects'] as $cs) {
-                if (trim((string)$cs['id']) === $csId && strtolower(trim((string)$cs['lecturerId'])) === strtolower($actor['id'])) {
-                    $allowed = true;
+                if (trim((string)$cs['id']) === $csId) {
+                    $lec1 = strtolower(trim((string)($cs['lecturerId'] ?? '')));
+                    $lec2 = strtolower(trim((string)($cs['lecturerIdSem2'] ?? '')));
+                    $effLec = ($paperSem === 2 && $lec2 !== '') ? $lec2 : $lec1;
+                    if ($effLec === $actorLow) {
+                        $allowed = true;
+                    }
                     break;
                 }
             }
@@ -1615,7 +1802,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    // Helper cepat peta class & class_subject
+    // Helper cepat peta class, class_subject, dan subject_student_lecturers
     $classMap = array();
     foreach ($dataset['classes'] as $c) {
         $classMap[trim((string)$c['id'])] = $c;
@@ -1624,11 +1811,66 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     foreach ($dataset['class_subjects'] as $cs) {
         $csMap[trim((string)$cs['id'])] = $cs;
     }
+    $sslList = isset($dataset['subject_student_lecturers']) && is_array($dataset['subject_student_lecturers']) ? $dataset['subject_student_lecturers'] : array();
+    $sslByCsEnr = array();
+    $sslByCsStu = array();
+    $sslByCs = array();
+    foreach ($sslList as $ssl) {
+        $csId = trim((string)($ssl['classSubjectId'] ?? ''));
+        $enrId = trim((string)($ssl['enrollmentId'] ?? ''));
+        $stuId = strtolower(trim((string)($ssl['studentId'] ?? '')));
+        if ($csId === '') continue;
+        if (!isset($sslByCs[$csId])) $sslByCs[$csId] = array();
+        $sslByCs[$csId][] = $ssl;
+        if ($enrId !== '') $sslByCsEnr[$csId . '|' . $enrId] = $ssl;
+        if ($stuId !== '') $sslByCsStu[$csId . '|' . $stuId] = $ssl;
+    }
 
-    $isCsOwnedByLecturer = function($csId) use ($csMap, $actor) {
+    $actorIdLower = strtolower(trim((string)$actor['id']));
+
+    $getEffectiveCsLecturerLower = function($csId, $semester = 1) use ($csMap) {
         $id = trim((string)$csId);
-        return isset($csMap[$id]) && strtolower(trim((string)$csMap[$id]['lecturerId'])) === strtolower($actor['id']);
+        if (!isset($csMap[$id])) return '';
+        $lec1 = strtolower(trim((string)($csMap[$id]['lecturerId'] ?? '')));
+        $lec2 = strtolower(trim((string)($csMap[$id]['lecturerIdSem2'] ?? '')));
+        return (intval($semester) === 2 && $lec2 !== '') ? $lec2 : $lec1;
     };
+
+    $canLecturerGradeStudent = function($csId, $enrId, $studentId, $semester) use ($sslByCsEnr, $sslByCsStu, $getEffectiveCsLecturerLower, $actorIdLower) {
+        $cleanCs = trim((string)$csId);
+        $cleanEnr = trim((string)$enrId);
+        $cleanStu = strtolower(trim((string)$studentId));
+        $ssl = null;
+        if ($cleanEnr !== '' && isset($sslByCsEnr[$cleanCs . '|' . $cleanEnr])) {
+            $ssl = $sslByCsEnr[$cleanCs . '|' . $cleanEnr];
+        } elseif ($cleanStu !== '' && isset($sslByCsStu[$cleanCs . '|' . $cleanStu])) {
+            $ssl = $sslByCsStu[$cleanCs . '|' . $cleanStu];
+        }
+        if ($ssl !== null) {
+            $s1 = strtolower(trim((string)($ssl['lecturerId'] ?? '')));
+            $s2 = strtolower(trim((string)($ssl['lecturerIdSem2'] ?? '')));
+            $eff = (intval($semester) === 2 && $s2 !== '') ? $s2 : $s1;
+            return $eff === $actorIdLower;
+        }
+        return $getEffectiveCsLecturerLower($cleanCs, $semester) === $actorIdLower;
+    };
+
+    $canLecturerAccessCsSemester = function($csId, $semester) use ($sslByCs, $getEffectiveCsLecturerLower, $actorIdLower) {
+        $cleanCs = trim((string)$csId);
+        if ($getEffectiveCsLecturerLower($cleanCs, $semester) === $actorIdLower) {
+            return true;
+        }
+        if (isset($sslByCs[$cleanCs])) {
+            foreach ($sslByCs[$cleanCs] as $ssl) {
+                $s1 = strtolower(trim((string)($ssl['lecturerId'] ?? '')));
+                $s2 = strtolower(trim((string)($ssl['lecturerIdSem2'] ?? '')));
+                $eff = (intval($semester) === 2 && $s2 !== '') ? $s2 : $s1;
+                if ($eff === $actorIdLower) return true;
+            }
+        }
+        return false;
+    };
+
     $getCsGender = function($csId) use ($csMap, $classMap) {
         $id = trim((string)$csId);
         if (!isset($csMap[$id])) return '';
@@ -1651,19 +1893,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 echo json_encode(array('success' => false, 'message' => 'Admin soal tidak diizinkan mengubah nilai.'));
                 exit;
             }
+            $existingGradesMap = array();
+            if ($role === 'LECTURER' && isset($dataset['grades']) && is_array($dataset['grades'])) {
+                foreach ($dataset['grades'] as $eg) {
+                    $k = trim((string)($eg['enrollmentId'] ?? '')) . '|' . trim((string)($eg['classSubjectId'] ?? ''));
+                    $existingGradesMap[$k] = $eg;
+                }
+            }
+            $sanitizedGrades = array();
             foreach ($payload as $g) {
+                if (!is_array($g)) continue;
                 $csId = isset($g['classSubjectId']) ? trim((string)$g['classSubjectId']) : '';
-                if ($role === 'LECTURER' && !$isCsOwnedByLecturer($csId)) {
-                    http_response_code(403);
-                    echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengisi nilai mata kuliah yang Anda ampu.'));
-                    exit;
+                $enrId = isset($g['enrollmentId']) ? trim((string)$g['enrollmentId']) : '';
+                if ($role === 'LECTURER') {
+                    $canS1 = $canLecturerGradeStudent($csId, $enrId, '', 1);
+                    $canS2 = $canLecturerGradeStudent($csId, $enrId, '', 2);
+                    if (!$canS1 && !$canS2) {
+                        http_response_code(403);
+                        echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengisi nilai mahasiswa pada mata kuliah yang Anda ampu.'));
+                        exit;
+                    }
+                    // Lindungi nilai semester yang bukan milik dosen ini agar dosen Sem 1 & Sem 2 tidak saling menimpa
+                    $ex = isset($existingGradesMap[$enrId . '|' . $csId]) ? $existingGradesMap[$enrId . '|' . $csId] : null;
+                    if (!$canS1) {
+                        $g['sem1_uts'] = $ex && is_numeric($ex['sem1_uts'] ?? null) ? (float)$ex['sem1_uts'] : 0;
+                        $g['sem1_uas'] = $ex && is_numeric($ex['sem1_uas'] ?? null) ? (float)$ex['sem1_uas'] : 0;
+                        $g['sem1_input_type'] = $ex && !empty($ex['sem1_input_type']) ? (string)$ex['sem1_input_type'] : 'COMPONENT';
+                        $g['sem1_submitted'] = $ex ? !empty($ex['sem1_submitted']) : false;
+                    }
+                    if (!$canS2) {
+                        $g['sem2_uts'] = $ex && is_numeric($ex['sem2_uts'] ?? null) ? (float)$ex['sem2_uts'] : 0;
+                        $g['sem2_uas'] = $ex && is_numeric($ex['sem2_uas'] ?? null) ? (float)$ex['sem2_uas'] : 0;
+                        $g['sem2_input_type'] = $ex && !empty($ex['sem2_input_type']) ? (string)$ex['sem2_input_type'] : 'COMPONENT';
+                        $g['sem2_submitted'] = $ex ? !empty($ex['sem2_submitted']) : false;
+                    }
                 }
                 if (role_is_admin_putri($role) && $getCsGender($csId) !== 'FEMALE') {
                     http_response_code(403);
                     echo json_encode(array('success' => false, 'message' => 'Admin Putri hanya boleh mengelola nilai kelas Putri.'));
                     exit;
                 }
+                $sanitizedGrades[] = $g;
             }
+            $payload = $sanitizedGrades;
             $entityToRefresh = 'grades';
             break;
 
@@ -1687,6 +1959,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             $entityToRefresh = 'class_subjects';
+            break;
+
+        case 'UPDATE_CLASS_SUBJECT':
+            if (!role_is_any_grade_admin($role) || !is_array($payload)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang dapat mengubah pengampu mata kuliah.'));
+                exit;
+            }
+            $targetCsId = trim((string)($payload['id'] ?? ''));
+            if ($targetCsId === '' || !isset($csMap[$targetCsId])) {
+                http_response_code(404);
+                echo json_encode(array('success' => false, 'message' => 'Mata kuliah kelas tidak ditemukan.'));
+                exit;
+            }
+            if (role_is_admin_putri($role) && $getCsGender($targetCsId) !== 'FEMALE') {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Admin Putri hanya boleh mengubah pengampu kelas Putri.'));
+                exit;
+            }
+            $entityToRefresh = 'class_subjects';
+            break;
+
+        case 'SAVE_SUBJECT_STUDENT_LECTURERS':
+            if (!role_is_any_grade_admin($role) || !is_array($payload)) {
+                http_response_code(403);
+                echo json_encode(array('success' => false, 'message' => 'Hanya Admin yang dapat mengatur pembagian kelompok pengampu.'));
+                exit;
+            }
+            $csIdsCheck = isset($payload['classSubjectIds']) && is_array($payload['classSubjectIds']) ? $payload['classSubjectIds'] : array();
+            $assignCheck = isset($payload['assignments']) && is_array($payload['assignments']) ? $payload['assignments'] : array();
+            if (role_is_admin_putri($role)) {
+                foreach ($csIdsCheck as $cid) {
+                    if ($getCsGender($cid) !== 'FEMALE') {
+                        http_response_code(403);
+                        echo json_encode(array('success' => false, 'message' => 'Admin Putri hanya boleh mengatur kelompok untuk kelas Putri.'));
+                        exit;
+                    }
+                }
+                foreach ($assignCheck as $a) {
+                    $aCsId = is_array($a) ? trim((string)($a['classSubjectId'] ?? '')) : '';
+                    if ($aCsId !== '' && $getCsGender($aCsId) !== 'FEMALE') {
+                        http_response_code(403);
+                        echo json_encode(array('success' => false, 'message' => 'Admin Putri hanya boleh mengatur kelompok untuk kelas Putri.'));
+                        exit;
+                    }
+                }
+            }
+            $entityToRefresh = 'subject_student_lecturers';
             break;
 
         case 'UPDATE_YEAR_STATUS':
@@ -1812,10 +2132,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
             $csId = is_array($payload) && isset($payload['classSubjectId']) ? trim((string)$payload['classSubjectId']) : '';
+            $reqSem = is_array($payload) && isset($payload['semester']) ? intval($payload['semester']) : 1;
             if ($role === 'LECTURER') {
-                if (!$isCsOwnedByLecturer($csId)) {
+                if (!$canLecturerAccessCsSemester($csId, $reqSem)) {
                     http_response_code(403);
-                    echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengajukan izin edit untuk mata kuliah Anda.'));
+                    echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengajukan izin edit untuk mata kuliah yang Anda ampu pada semester ini.'));
                     exit;
                 }
                 $payload['lecturerId'] = $actor['id'];
@@ -1897,15 +2218,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         continue;
                     }
                     if ($role === 'LECTURER') {
-                        if (!$isCsOwnedByLecturer($csId)) {
-                            http_response_code(403);
-                            echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengelola soal mata kuliah yang Anda ampu.'));
-                            exit;
-                        }
                         $incomingPaper = @json_decode((string)(isset($rec['notes']) ? $rec['notes'] : ''), true);
                         if (!is_array($incomingPaper)) {
                             http_response_code(400);
                             echo json_encode(array('success' => false, 'message' => 'Format data soal tidak valid.'));
+                            exit;
+                        }
+                        $paperSem = isset($incomingPaper['semester']) ? intval($incomingPaper['semester']) : intval($rec['semester'] ?? 1);
+                        if ($getEffectiveCsLecturerLower($csId, $paperSem) !== $actorIdLower) {
+                            http_response_code(403);
+                            echo json_encode(array('success' => false, 'message' => 'Anda hanya boleh mengelola naskah soal untuk mata kuliah yang Anda ampu (pengampu utama/koordinator semester ini).'));
                             exit;
                         }
                         $existingRow = isset($existingRemidiMap[$rid]) ? $existingRemidiMap[$rid] : null;
@@ -1984,15 +2306,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 // Record Remidi reguler (REM_*)
                 $csId = trim((string)(isset($rec['classSubjectId']) ? $rec['classSubjectId'] : ''));
+                $remSem = intval($rec['semester'] ?? 1);
+                $remStuId = trim((string)(isset($rec['studentId']) ? $rec['studentId'] : ''));
                 if (role_is_super_admin($role)) {
                     $sanitizedRecords[] = $rec;
                 } elseif (role_is_admin_putri($role) && $getCsGender($csId) === 'FEMALE') {
                     $sanitizedRecords[] = $rec;
-                } elseif ($role === 'LECTURER' && $isCsOwnedByLecturer($csId)) {
+                } elseif ($role === 'LECTURER' && $canLecturerGradeStudent($csId, '', $remStuId, $remSem)) {
                     $sanitizedRecords[] = $rec;
                 } else {
                     http_response_code(403);
-                    echo json_encode(array('success' => false, 'message' => 'Anda tidak memiliki izin mengubah data remidi ini.'));
+                    echo json_encode(array('success' => false, 'message' => 'Anda tidak memiliki izin mengubah data remidi mahasiswa ini.'));
                     exit;
                 }
             }

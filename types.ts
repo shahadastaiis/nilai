@@ -82,20 +82,41 @@ export interface ClassSubject {
   classId: string;
   masterSubjectId: string; // Link to MasterSubject
   lecturerId: string;
-  status: GradeStatus; 
+  lecturerIdSem2?: string; // Optional override lecturer for Semester 2 only
+  status: GradeStatus;
+}
+
+// 2b. Optional Student-Level Multi-Lecturer Group Assignment (Halaqah / Kelompok Pengampu)
+export interface SubjectStudentLecturer {
+  id: string; // SSL_{classSubjectId}_{enrollmentId}
+  academicYearId: string;
+  masterSubjectId: string;
+  classSubjectId: string;
+  enrollmentId: string;
+  studentId: string;
+  lecturerId: string;
+  lecturerIdSem2?: string; // Optional Semester 2 override for this group lecturer
+  updatedAt?: string;
 }
 
 // 3. Helper View for UI (Joined Data)
 export interface SubjectView {
-  id: string; // ClassSubject ID
+  id: string; // ClassSubject ID (or GROUP_{yearId}_{masterSubjectId}_{gender} for multi-lecturer groups)
+  masterSubjectId?: string;
   subjectName: string;
   subjectCode: string;
   sks: number;
   className: string;
   classId: string; // Added for strict filtering
   lecturerId: string;
+  lecturerIdSem2?: string;
   academicYearId: string; // Helper for filtering
   status: GradeStatus;
+  isGroupView?: boolean;
+  groupClassSubjectIds?: string[];
+  allowedSemesters?: (1 | 2)[];
+  isMultiLecturerGroup?: boolean;
+  groupStudentCount?: number;
 }
 
 export type GradeInputType = 'COMPONENT' | 'DIRECT';
@@ -292,6 +313,8 @@ export interface ExamPaperRecord {
   subjectCode: string;
   lecturerId: string;
   lecturerName: string;
+  isMultiLecturerGroup?: boolean;
+  displayLecturerName?: string; // Prints 'مجموعة المدرسين' on exam papers for multi-lecturer subjects
   period: ExamPeriodType;
   semester: 1 | 2;
   isRemidi: boolean;

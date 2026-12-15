@@ -104,21 +104,21 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
           targets = ['master_subjects'];
           break;
         case 'classes':
-          targets = ['classes', 'class_subjects', 'student_enrollments', 'users'];
+          targets = ['classes', 'class_subjects', 'subject_student_lecturers', 'student_enrollments', 'users'];
           break;
         case 'settings':
-          targets = ['academic_years', 'classes', 'class_subjects', 'student_enrollments', 'grades', 'grade_edit_requests', 'users', 'master_subjects'];
+          targets = ['academic_years', 'classes', 'class_subjects', 'subject_student_lecturers', 'student_enrollments', 'grades', 'grade_edit_requests', 'users', 'master_subjects'];
           break;
         case 'whatsapp':
           targets = ['admin_whatsapp'];
           break;
         case 'questions':
         case 'remidi':
-          targets = ['remidi_settings', 'remidi_records', 'grade_edit_requests', 'classes', 'student_enrollments', 'class_subjects', 'grades', 'users', 'academic_years', 'master_subjects'];
+          targets = ['remidi_settings', 'remidi_records', 'grade_edit_requests', 'classes', 'student_enrollments', 'class_subjects', 'subject_student_lecturers', 'grades', 'users', 'academic_years', 'master_subjects'];
           break;
         case 'report':
         case 'khs':
-          targets = ['classes', 'student_enrollments', 'class_subjects', 'grades', 'users', 'academic_years', 'master_subjects', 'remidi_settings', 'remidi_records'];
+          targets = ['classes', 'student_enrollments', 'class_subjects', 'subject_student_lecturers', 'grades', 'users', 'academic_years', 'master_subjects', 'remidi_settings', 'remidi_records'];
           break;
         default:
           targets = ['academic_years'];

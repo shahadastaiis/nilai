@@ -7,7 +7,8 @@ import {
 import {
   DEFAULT_EXAM_INSTRUCTION,
   DEFAULT_EXAM_DURATION,
-  getExamPeriodArabicLabel
+  getExamPeriodArabicLabel,
+  MULTI_LECTURER_LABEL
 } from '../../services/dataService';
 import { showSuccess, showError, confirmAction } from '../../utils/swal';
 import {
@@ -80,6 +81,7 @@ interface ExamPaperEditorFormProps {
   onApproveEditUnlock?: (paper: ExamPaperRecord) => Promise<void>;
   onRejectEditUnlock?: (paper: ExamPaperRecord) => Promise<void>;
   onBack?: () => void;
+  copyablePapers?: ExamPaperRecord[];
 }
 
 export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
@@ -97,7 +99,8 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   onRequestEditUnlock,
   onApproveEditUnlock,
   onRejectEditUnlock,
-  onBack
+  onBack,
+  copyablePapers = []
 }) => {
   const initialLocalDraft = useMemo(() => {
     if (isLocked) return null;
@@ -131,6 +134,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [showPaperSettings, setShowPaperSettings] = useState<boolean>(false);
   const [showWordMenu, setShowWordMenu] = useState<boolean>(false);
+  const [showCopyMenu, setShowCopyMenu] = useState<boolean>(false);
   const [printLayoutMode, setPrintLayoutMode] = useState<ExamPrintLayoutMode>('AUTO');
   const [showUnlockModal, setShowUnlockModal] = useState<boolean>(false);
   const [unlockReasonInput, setUnlockReasonInput] = useState<string>('');
@@ -138,6 +142,7 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
   const [unlockWaClicked, setUnlockWaClicked] = useState<boolean>(false);
   const wordFileInputRef = useRef<HTMLInputElement>(null);
   const wordMenuRef = useRef<HTMLDivElement>(null);
+  const copyMenuRef = useRef<HTMLDivElement>(null);
   const hydratedPaperIdRef = useRef<string>(paper.id);
   const lastSyncedUpdatedAtRef = useRef<string>(paper.updatedAt || '');
   const latestServerUpdatedAtRef = useRef<string>(paper.updatedAt || '');
@@ -207,12 +212,46 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
       if (wordMenuRef.current && !wordMenuRef.current.contains(ev.target as Node)) {
         setShowWordMenu(false);
       }
+      if (copyMenuRef.current && !copyMenuRef.current.contains(ev.target as Node)) {
+        setShowCopyMenu(false);
+      }
     };
-    if (showWordMenu) {
+    if (showWordMenu || showCopyMenu) {
       document.addEventListener('mousedown', handleOutsideClick);
     }
     return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [showWordMenu]);
+  }, [showWordMenu, showCopyMenu]);
+
+  const handleCopyFromPaper = async (sourcePaper: ExamPaperRecord) => {
+    setShowCopyMenu(false);
+    if (isLocked) return;
+    const confirmed = await confirmAction(
+      'نسخ الأسئلة من فصل آخر؟',
+      `سيتم نسخ (${sourcePaper.questions.length}) أسئلة من "${sourcePaper.subjectName} — ${sourcePaper.className}" واستبدال الأسئلة الحالية في هذه المسودة.`,
+      'نعم، انسخ الأسئلة'
+    );
+    if (!confirmed) return;
+
+    const nowStamp = Date.now();
+    const clonedQuestions: ExamQuestionItem[] = sourcePaper.questions.map((q, idx) => ({
+      ...q,
+      id: `Q_${nowStamp}_${idx + 1}`,
+      subPoints: q.subPoints ? [...q.subPoints] : undefined,
+      poetryVerses: q.poetryVerses
+        ? q.poetryVerses.map((v, vIdx) => ({
+            ...v,
+            id: `V_${nowStamp}_${idx + 1}_${vIdx + 1}`
+          }))
+        : undefined
+    }));
+
+    setInstructionText(normalizeExamInstructionText(sourcePaper.instructionText));
+    setDurationText(normalizeExamDurationText(sourcePaper.durationText));
+    setQuestions(clonedQuestions);
+    setIsDirty(true);
+    setRestoredLocalDraft(false);
+    showSuccess(`تم نسخ (${clonedQuestions.length}) أسئلة من فصل "${sourcePaper.className}" بنجاح.`);
+  };
 
   const handleDownloadWordTemplateClick = async () => {
     setShowWordMenu(false);
@@ -1116,6 +1155,11 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
                   <span className="text-[11px] sm:text-xs font-bold text-slate-500 truncate">
                     · {paper.className} ({paper.classGender === 'FEMALE' ? 'بنات' : 'بنين'}) · {periodInfo.shortLabel}
                   </span>
+                  {paper.isMultiLecturerGroup && (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[#064E3B] text-[10px] font-extrabold">
+                      {MULTI_LECTURER_LABEL}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1198,8 +1242,51 @@ export const ExamPaperEditorForm: React.FC<ExamPaperEditorFormProps> = ({
               )}
             </div>
 
-            {/* Row 2 (Export & Tools Row): "Word" Dropdown, "طباعة", and Settings Icon Button */}
+            {/* Row 2 (Export & Tools Row): Copy from class, "Word" Dropdown, "طباعة", and Settings Icon Button */}
             <div className="flex items-center gap-2 w-full sm:w-auto">
+              {!isLocked && copyablePapers.length > 0 && (
+                <div ref={copyMenuRef} className="relative flex-1 sm:flex-initial">
+                  <button
+                    type="button"
+                    onClick={() => setShowCopyMenu(prev => !prev)}
+                    className={`w-full sm:w-auto h-9 px-3 rounded-xl border text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                      showCopyMenu
+                        ? 'border-[#064E3B] bg-emerald-50/70 text-[#064E3B]'
+                        : 'border-slate-200/90 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                    }`}
+                    title="نسخ الأسئلة من فصل آخر لتوحيد الورقة"
+                  >
+                    <svg className="w-3.5 h-3.5 text-[#064E3B] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                    </svg>
+                    <span>نسخ من فصل</span>
+                  </button>
+
+                  {showCopyMenu && (
+                    <div className="absolute right-0 sm:left-0 sm:right-auto top-full mt-1.5 w-64 max-h-64 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30 space-y-1 custom-scrollbar">
+                      <div className="px-2 py-1 text-[10px] font-extrabold text-slate-400 border-b border-slate-100">
+                        اختر فصلاً لنسخ أسئلته:
+                      </div>
+                      {copyablePapers.map(src => (
+                        <button
+                          key={src.id}
+                          type="button"
+                          onClick={() => handleCopyFromPaper(src)}
+                          className="w-full px-2.5 py-2 rounded-lg hover:bg-emerald-50 text-right transition-colors cursor-pointer"
+                        >
+                          <div className="text-xs font-extrabold text-slate-800 truncate">
+                            {src.subjectName} — {src.className}
+                          </div>
+                          <div className="text-[10px] font-bold text-slate-500 mt-0.5">
+                            {src.classGender === 'FEMALE' ? 'بنات' : 'بنين'} · {src.questions.length} أسئلة
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Interactive Word Dropdown Menu */}
               <div ref={wordMenuRef} className="relative flex-1 sm:flex-initial">
                 <button

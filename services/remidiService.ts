@@ -8,7 +8,7 @@ import {
   RemidiSettings
 } from '../types';
 import { apiPost, enqueueMutation } from './apiClient';
-import { respondGradeEditRequest } from './academicService';
+import { getEffectiveStudentLecturer, respondGradeEditRequest } from './academicService';
 import { normalizeGender } from './roleHelpers';
 import { normalizeAdminWhatsAppSettings, notifyListeners, store } from './store';
 
@@ -143,7 +143,6 @@ export const syncAndGetRemidiCandidates = (
     const subjectsInThisClass = classSubjectsByClassId.get(enr.classId) || [];
     subjectsInThisClass.forEach((cs) => {
       const mSub = masterSubMap.get(cs.masterSubjectId);
-      const lecturer = userMap.get(cs.lecturerId);
       const grade = gradeMap.get(`${enr.id}_${cs.id}`);
 
       const sem1Score = (Number(grade?.sem1_uts) || 0) + (Number(grade?.sem1_uas) || 0);
@@ -151,7 +150,14 @@ export const syncAndGetRemidiCandidates = (
 
       const subjectName = mSub?.name || 'مقرر دراسي';
       const subjectCode = mSub?.id || cs.masterSubjectId;
-      const lecturerName = lecturer?.name || 'المدرس';
+
+      const lecId1 = getEffectiveStudentLecturer(cs, enr.id, student.id, 1);
+      const lec1 = userMap.get(lecId1);
+      const lecturerName1 = lec1?.name || 'المدرس';
+
+      const lecId2 = getEffectiveStudentLecturer(cs, enr.id, student.id, 2);
+      const lec2 = userMap.get(lecId2);
+      const lecturerName2 = lec2?.name || 'المدرس';
 
       const id1 = `REM_${yearId}_${cs.id}_${enr.studentId}_1`;
       const prev1 = existingRecordMap.get(id1);
@@ -169,8 +175,8 @@ export const syncAndGetRemidiCandidates = (
           studentId: student.id,
           studentName: student.name,
           gender: normalizeGender(student.gender),
-          lecturerId: cs.lecturerId,
-          lecturerName,
+          lecturerId: lecId1,
+          lecturerName: lecturerName1,
           semester: 1,
           initialScore: sem1Score,
           remidiScore: prev1?.remidiScore,
@@ -199,8 +205,8 @@ export const syncAndGetRemidiCandidates = (
           studentId: student.id,
           studentName: student.name,
           gender: normalizeGender(student.gender),
-          lecturerId: cs.lecturerId,
-          lecturerName,
+          lecturerId: lecId2,
+          lecturerName: lecturerName2,
           semester: 2,
           initialScore: sem2Score,
           remidiScore: prev2?.remidiScore,
@@ -264,7 +270,8 @@ export const saveRemidiScore = async (recordId: string, remidiScore: number, not
 
 export const bulkSaveRemidiScores = async (
   scores: Array<{ recordId: string; remidiScore: number; notes?: string }>,
-  classSubjectId?: string
+  classSubjectIdOrList?: string | string[],
+  lecturerId?: string
 ): Promise<void> => {
   const map = new Map(scores.map((s) => [s.recordId, s]));
   const updatedList: RemidiRecord[] = [];
@@ -283,12 +290,27 @@ export const bulkSaveRemidiScores = async (
     await enqueueMutation('SAVE_REMIDI_RECORDS', updatedList);
   }
 
-  const targetCsId = classSubjectId || (updatedList.length > 0 ? updatedList[0].classSubjectId : undefined);
-  if (targetCsId) {
-    const activeReq = store.gradeEditRequests.find(
-      (r) => r.classSubjectId === targetCsId && Boolean(r.isRemidi) && r.status === 'APPROVED'
+  const csIdSet = new Set<string>();
+  if (Array.isArray(classSubjectIdOrList)) {
+    classSubjectIdOrList.forEach((id) => {
+      if (id) csIdSet.add(id);
+    });
+  } else if (classSubjectIdOrList) {
+    csIdSet.add(classSubjectIdOrList);
+  }
+  updatedList.forEach((u) => {
+    if (u.classSubjectId) csIdSet.add(u.classSubjectId);
+  });
+
+  if (csIdSet.size > 0) {
+    const activeReqs = store.gradeEditRequests.filter(
+      (r) =>
+        csIdSet.has(r.classSubjectId) &&
+        (!lecturerId || r.lecturerId === lecturerId) &&
+        Boolean(r.isRemidi) &&
+        r.status === 'APPROVED'
     );
-    if (activeReq) {
+    for (const activeReq of activeReqs) {
       try {
         await respondGradeEditRequest(activeReq.id, 'COMPLETED');
       } catch (err) {
@@ -301,14 +323,20 @@ export const bulkSaveRemidiScores = async (
 export const getLecturerRemidiRecords = (
   lecturerId: string,
   yearId: string,
-  classSubjectId?: string
+  classSubjectIdOrList?: string | string[]
 ): RemidiRecord[] => {
   syncAndGetRemidiCandidates(yearId, 'BOTH');
+  const csFilterSet = Array.isArray(classSubjectIdOrList)
+    ? new Set(classSubjectIdOrList.filter(Boolean))
+    : classSubjectIdOrList
+      ? new Set([classSubjectIdOrList])
+      : null;
+
   return store.remidiRecords.filter((r) => {
     if (r.academicYearId !== yearId) return false;
     if (r.lecturerId !== lecturerId) return false;
     if (!r.isEligible) return false;
-    if (classSubjectId && r.classSubjectId !== classSubjectId) return false;
+    if (csFilterSet && !csFilterSet.has(r.classSubjectId)) return false;
     return true;
   });
 };

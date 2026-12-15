@@ -2,8 +2,14 @@ import {
   ExamPaperRecord,
   ExamPaperStatus,
   ExamPeriodType,
-  ExamSettings
+  ExamSettings,
+  SubjectView
 } from '../types';
+import {
+  getEffectiveClassSubjectLecturer,
+  isMultiLecturerClassSubject,
+  MULTI_LECTURER_LABEL
+} from './academicService';
 import { enqueueMutation } from './apiClient';
 import { normalizeGender, safeString } from './roleHelpers';
 import {
@@ -114,8 +120,12 @@ const enrichExamPaperMetadata = (paper: ExamPaperRecord): ExamPaperRecord => {
   const cs = store.classSubjects.find((x) => x.id === paper.classSubjectId);
   const cls = store.classes.find((c) => c.id === (cs?.classId || paper.classId));
   const master = store.masterSubjects.find((m) => m.id === cs?.masterSubjectId);
-  const lecturerId = cs ? cs.lecturerId : paper.lecturerId;
+  const semester: 1 | 2 =
+    paper.period === 'UAS_SEM2' || paper.period === 'REMIDI_SEM2' || paper.semester === 2 ? 2 : 1;
+  const lecturerId = cs ? getEffectiveClassSubjectLecturer(cs, semester) : paper.lecturerId;
   const lecturer = store.users.find((u) => u.id === lecturerId);
+  const lecturerName = lecturer ? lecturer.name : paper.lecturerName;
+  const isMultiLecturerGroup = cs ? isMultiLecturerClassSubject(cs.id) : Boolean(paper.isMultiLecturerGroup);
 
   return {
     ...paper,
@@ -125,8 +135,45 @@ const enrichExamPaperMetadata = (paper: ExamPaperRecord): ExamPaperRecord => {
     subjectName: master ? master.name : paper.subjectName,
     subjectCode: master ? master.id : paper.subjectCode,
     lecturerId,
-    lecturerName: lecturer ? lecturer.name : paper.lecturerName
+    lecturerName,
+    isMultiLecturerGroup,
+    displayLecturerName: isMultiLecturerGroup ? MULTI_LECTURER_LABEL : lecturerName
   };
+};
+
+export const getLecturerExamSubjects = (
+  lecturerId: string,
+  yearId: string,
+  period: ExamPeriodType
+): SubjectView[] => {
+  const semester: 1 | 2 = period === 'UAS_SEM2' || period === 'REMIDI_SEM2' ? 2 : 1;
+  const classesInYear = store.classes.filter((c) => c.academicYearId === yearId);
+  const classMap = new Map(classesInYear.map((c) => [c.id, c]));
+  const masterMap = new Map(store.masterSubjects.map((m) => [m.id, m]));
+
+  return store.classSubjects
+    .filter((cs) => {
+      if (!classMap.has(cs.classId)) return false;
+      return getEffectiveClassSubjectLecturer(cs, semester) === lecturerId;
+    })
+    .map((cs) => {
+      const cls = classMap.get(cs.classId);
+      const master = masterMap.get(cs.masterSubjectId);
+      return {
+        id: cs.id,
+        masterSubjectId: cs.masterSubjectId,
+        subjectName: master ? master.name : cs.masterSubjectId,
+        subjectCode: master ? master.id : cs.masterSubjectId,
+        sks: master ? master.sks : 0,
+        className: cls ? cls.name : 'Unknown Class',
+        classId: cs.classId,
+        lecturerId: getEffectiveClassSubjectLecturer(cs, semester),
+        lecturerIdSem2: cs.lecturerIdSem2,
+        academicYearId: yearId,
+        status: cs.status,
+        isMultiLecturerGroup: isMultiLecturerClassSubject(cs.id)
+      };
+    });
 };
 
 export const getExamPapersByYear = (yearId: string, period?: ExamPeriodType): ExamPaperRecord[] => {

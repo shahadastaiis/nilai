@@ -3,6 +3,7 @@ import { User, SubjectView, GradeRecord, AcademicYear, GradeStatus, GradeInputTy
 import { 
   getLecturerSubjects, 
   getClassStudents, 
+  ClassStudentGradeRow,
   getAcademicYears, 
   subscribeToData, 
   reloadSpecificData,
@@ -211,7 +212,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
   const [subjects, setSubjects] = useState<SubjectView[]>([]);
   const [selectedSubject, setSelectedSubject] = useState<SubjectView | null>(null);
   
-  const [studentsData, setStudentsData] = useState<{ student: User, grade: GradeRecord }[]>([]);
+  const [studentsData, setStudentsData] = useState<ClassStudentGradeRow[]>([]);
   const [draftInputs, setDraftInputs] = useState<{ [key: string]: string }>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -293,18 +294,26 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
   useEffect(() => {
     if (selectedSubject) {
+      // Auto-select allowed semester if lecturer only teaches Sem 1 or only Sem 2
+      if (selectedSubject.allowedSemesters && selectedSubject.allowedSemesters.length === 1) {
+        const onlySem = selectedSubject.allowedSemesters[0];
+        if (onlySem === 2 && activeTab === 'sem1') setActiveTab('sem2');
+        else if (onlySem === 1 && activeTab === 'sem2') setActiveTab('sem1');
+      }
+
       setLoading(true);
-      getClassStudents(selectedSubject.id).then(data => {
+      getClassStudents(selectedSubject, user.id).then(data => {
         setStudentsData(data);
         setDraftInputs(buildInitialDraftInputs(data));
         setLoading(false);
       });
     }
-  }, [selectedSubject]);
+  }, [selectedSubject, user.id]);
 
   useEffect(() => {
     if (selectedSubject && selectedYear) {
-      const records = getLecturerRemidiRecords(user.id, selectedYear, selectedSubject.id);
+      const targetCsIds = selectedSubject.groupClassSubjectIds || selectedSubject.id;
+      const records = getLecturerRemidiRecords(user.id, selectedYear, targetCsIds);
       setRemidiRecords(records);
       const s = getRemidiSettings(selectedYear);
       setRemidiSettings(s);
@@ -315,14 +324,14 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
       });
       setRemidiScores(map);
     }
-  }, [selectedSubject, selectedYear, activeTab]);
+  }, [selectedSubject, selectedYear, activeTab, user.id, dataVersion]);
 
   const handleReload = async () => {
     setReloading(true);
     try {
-      await reloadSpecificData(['class_subjects', 'student_enrollments', 'grades', 'classes', 'grade_edit_requests', 'academic_years', 'remidi_records', 'admin_whatsapp']);
+      await reloadSpecificData(['class_subjects', 'subject_student_lecturers', 'student_enrollments', 'grades', 'classes', 'grade_edit_requests', 'academic_years', 'remidi_records', 'admin_whatsapp']);
       if (selectedSubject) {
-        const freshData = await getClassStudents(selectedSubject.id);
+        const freshData = await getClassStudents(selectedSubject, user.id);
         setStudentsData(freshData);
         setDraftInputs(buildInitialDraftInputs(freshData));
       }
@@ -344,7 +353,8 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
     setDownloadingPdf(pdfType);
     try {
-      const { base64, filename } = await generateLecturerSubjectPdf(selectedSubject.id, pdfType, selectedYear);
+      const pdfTargetId = selectedSubject.groupClassSubjectIds?.[0] || selectedSubject.id;
+      const { base64, filename } = await generateLecturerSubjectPdf(pdfTargetId, pdfType, selectedYear);
       const byteCharacters = atob(base64);
       const byteNumbers = new Array(byteCharacters.length);
       for (let i = 0; i < byteCharacters.length; i++) {
@@ -372,6 +382,20 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
   const currentSem: 1 | 2 = activeTab === 'sem1' ? 1 : 2;
 
+  const canEditCurrentSem = useMemo(() => {
+    if (activeTab === 'recap' || activeTab === 'remidi') return true;
+    if (!selectedSubject) return false;
+    if (selectedSubject.allowedSemesters && selectedSubject.allowedSemesters.length > 0) {
+      return selectedSubject.allowedSemesters.includes(currentSem);
+    }
+    return true;
+  }, [selectedSubject, activeTab, currentSem]);
+
+  const editableStudentsForCurrentSem = useMemo(() => {
+    if (activeTab !== 'sem1' && activeTab !== 'sem2') return studentsData;
+    return studentsData.filter(s => (activeTab === 'sem1' ? s.canEditSem1 : s.canEditSem2));
+  }, [studentsData, activeTab]);
+
   const isSemActive = useMemo(() => {
     if (activeTab === 'sem1') return Boolean(currentYearConfig?.isSem1Active);
     if (activeTab === 'sem2') return Boolean(currentYearConfig?.isSem2Active);
@@ -379,20 +403,34 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
   }, [activeTab, currentYearConfig]);
 
   const isSubmitted = useMemo(() => {
-    if (studentsData.length === 0) return false;
-    return studentsData.every(s => {
+    if (editableStudentsForCurrentSem.length === 0) return false;
+    return editableStudentsForCurrentSem.every(s => {
       if (activeTab === 'sem1') return Boolean(s.grade.sem1_submitted);
       if (activeTab === 'sem2') return Boolean(s.grade.sem2_submitted);
       return false;
     });
-  }, [studentsData, activeTab]);
+  }, [editableStudentsForCurrentSem, activeTab]);
+
+  const targetSubjectIdSet = useMemo(() => {
+    if (!selectedSubject) return new Set<string>();
+    const ids = selectedSubject.groupClassSubjectIds && selectedSubject.groupClassSubjectIds.length > 0
+      ? selectedSubject.groupClassSubjectIds
+      : [selectedSubject.id];
+    return new Set(ids);
+  }, [selectedSubject]);
 
   const latestRequest = useMemo(() => {
     if (!selectedSubject || activeTab === 'recap' || activeTab === 'remidi') return undefined;
     return editRequests
-      .filter(r => r.classSubjectId === selectedSubject.id && r.semester === currentSem && !r.isRemidi)
+      .filter(
+        r =>
+          targetSubjectIdSet.has(r.classSubjectId) &&
+          r.lecturerId === user.id &&
+          r.semester === currentSem &&
+          !r.isRemidi
+      )
       .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime())[0];
-  }, [editRequests, selectedSubject, currentSem, activeTab]);
+  }, [editRequests, selectedSubject, targetSubjectIdSet, user.id, currentSem, activeTab]);
 
   const hasEditPermission = useMemo(() => {
     return Boolean(latestRequest && latestRequest.status === 'APPROVED');
@@ -400,10 +438,11 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
   const isLocked = useMemo(() => {
     if (activeTab === 'recap') return true;
+    if (!canEditCurrentSem || editableStudentsForCurrentSem.length === 0) return true;
     if (!isSemActive) return true;
     if (isSubmitted && !hasEditPermission) return true;
     return false;
-  }, [activeTab, isSemActive, isSubmitted, hasEditPermission]);
+  }, [activeTab, canEditCurrentSem, editableStudentsForCurrentSem.length, isSemActive, isSubmitted, hasEditPermission]);
 
   const isRemidiSubmitted = useMemo(() => {
     if (remidiRecords.length === 0) return false;
@@ -413,9 +452,9 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
   const latestRemidiRequest = useMemo(() => {
     if (!selectedSubject || activeTab !== 'remidi') return undefined;
     return editRequests
-      .filter(r => r.classSubjectId === selectedSubject.id && Boolean(r.isRemidi))
+      .filter(r => targetSubjectIdSet.has(r.classSubjectId) && r.lecturerId === user.id && Boolean(r.isRemidi))
       .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime())[0];
-  }, [editRequests, selectedSubject, activeTab]);
+  }, [editRequests, selectedSubject, targetSubjectIdSet, user.id, activeTab]);
 
   const hasRemidiEditPermission = useMemo(() => {
     return Boolean(latestRemidiRequest && latestRemidiRequest.status === 'APPROVED');
@@ -479,14 +518,15 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
     setSavingRemidi(true);
     try {
-      await bulkSaveRemidiScores(updates, selectedSubject?.id);
+      const targetCsIds = selectedSubject?.groupClassSubjectIds || selectedSubject?.id;
+      await bulkSaveRemidiScores(updates, targetCsIds, user.id);
       showSuccess(isEditSave ? 'تم حفظ التعديلات وإعادة قفل الدرجات' : 'تم حفظ درجات التكميلي بنجاح');
       
       const allRequests = await getGradeEditRequests(selectedYear);
       setEditRequests(allRequests);
 
       if (selectedSubject && selectedYear) {
-        const updated = getLecturerRemidiRecords(user.id, selectedYear, selectedSubject.id);
+        const updated = getLecturerRemidiRecords(user.id, selectedYear, targetCsIds);
         setRemidiRecords(updated);
       }
     } catch (e) {
@@ -526,14 +566,14 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
     return activeTab === 'sem1' ? (first.grade.sem1_input_type || 'COMPONENT') : (first.grade.sem2_input_type || 'COMPONENT');
   }, [studentsData, activeTab]);
 
-  // Cek apakah setiap mahasiswa sudah terisi nilainya (bukan kotak kosong) pada semester yang sedang aktif
+  // Cek apakah setiap mahasiswa yang menjadi tanggung jawab dosen pada semester ini sudah terisi nilainya
   const { filledStudentsCount, unfilledStudentsCount, isAllStudentsFilled } = useMemo(() => {
-    if (studentsData.length === 0 || (activeTab !== 'sem1' && activeTab !== 'sem2')) {
+    if (editableStudentsForCurrentSem.length === 0 || (activeTab !== 'sem1' && activeTab !== 'sem2')) {
       return { filledStudentsCount: 0, unfilledStudentsCount: 0, isAllStudentsFilled: false };
     }
     let filled = 0;
     let unfilled = 0;
-    for (const item of studentsData) {
+    for (const item of editableStudentsForCurrentSem) {
       const sid = item.student.id;
       const mode = activeTab === 'sem1' ? (item.grade.sem1_input_type || 'COMPONENT') : (item.grade.sem2_input_type || 'COMPONENT');
       const utsStr = (draftInputs[`${sid}_${activeTab}_uts`] ?? '').trim();
@@ -549,9 +589,9 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
     return {
       filledStudentsCount: filled,
       unfilledStudentsCount: unfilled,
-      isAllStudentsFilled: studentsData.length > 0 && unfilled === 0
+      isAllStudentsFilled: editableStudentsForCurrentSem.length > 0 && unfilled === 0
     };
-  }, [studentsData, draftInputs, activeTab]);
+  }, [editableStudentsForCurrentSem, draftInputs, activeTab]);
 
   const handleGlobalToggle = async () => {
     if (isLocked) {
@@ -653,14 +693,15 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
     setSaving(true);
     try {
-      const gradesToSave = studentsData.map(s => ({
+      const gradesToSave = editableStudentsForCurrentSem.map(s => ({
         ...s.grade,
         ...(currentSem === 1 ? { sem1_submitted: true } : { sem2_submitted: true })
       }));
 
-      await saveSubjectSemesterGrades(selectedSubject!.id, currentSem, user.id, gradesToSave);
+      const primaryCsId = selectedSubject!.groupClassSubjectIds?.[0] || selectedSubject!.id;
+      await saveSubjectSemesterGrades(primaryCsId, currentSem, user.id, gradesToSave);
 
-      const freshData = await getClassStudents(selectedSubject!.id);
+      const freshData = await getClassStudents(selectedSubject!, user.id);
       setStudentsData(freshData);
       setDraftInputs(buildInitialDraftInputs(freshData));
 
@@ -693,14 +734,15 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
 
     setSaving(true);
     try {
-      const gradesToSave = studentsData.map(s => ({
+      const gradesToSave = editableStudentsForCurrentSem.map(s => ({
         ...s.grade,
         ...(currentSem === 1 ? { sem1_submitted: true } : { sem2_submitted: true })
       }));
 
-      await saveSubjectSemesterGrades(selectedSubject!.id, currentSem, user.id, gradesToSave);
+      const primaryCsId = selectedSubject!.groupClassSubjectIds?.[0] || selectedSubject!.id;
+      await saveSubjectSemesterGrades(primaryCsId, currentSem, user.id, gradesToSave);
 
-      const freshData = await getClassStudents(selectedSubject!.id);
+      const freshData = await getClassStudents(selectedSubject!, user.id);
       setStudentsData(freshData);
       setDraftInputs(buildInitialDraftInputs(freshData));
 
@@ -722,8 +764,9 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
     setSubmittingRequest(true);
     try {
       const isRemidiReq = activeTab === 'remidi';
+      const primaryCsId = selectedSubject.groupClassSubjectIds?.[0] || selectedSubject.id;
       const newReq = await submitGradeEditRequest(
-        selectedSubject.id,
+        primaryCsId,
         user.id,
         selectedYear,
         isRemidiReq ? 1 : currentSem,
@@ -933,10 +976,22 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                 className="group bg-white rounded-2xl p-3.5 sm:p-4 shadow-2xs hover:shadow-md active:scale-[0.99] transition-all duration-200 border border-slate-200/80 hover:border-emerald-500/40 cursor-pointer flex flex-col justify-between"
               >
                 <div>
-                  <div className="flex justify-between items-center mb-2">
-                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${subject.status === GradeStatus.DRAFT ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'}`}>
-                      {subject.status === GradeStatus.DRAFT ? 'قيد الرصد' : 'منشور'}
-                    </span>
+                  <div className="flex justify-between items-center mb-2 gap-1.5 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${subject.status === GradeStatus.DRAFT ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'}`}>
+                        {subject.status === GradeStatus.DRAFT ? 'قيد الرصد' : 'منشور'}
+                      </span>
+                      {subject.isGroupView && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-100 text-[#064E3B] tabular-nums">
+                          مجموعتي ({subject.groupStudentCount || 0} طالب)
+                        </span>
+                      )}
+                      {subject.allowedSemesters && subject.allowedSemesters.length === 1 && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-50 text-amber-800 border border-amber-200/70">
+                          {subject.allowedSemesters[0] === 1 ? 'ف1 فقط' : 'ف2 فقط'}
+                        </span>
+                      )}
+                    </div>
                     {subject.subjectCode && subject.subjectCode.trim() !== subject.subjectName.trim() && (
                       <span className="text-[11px] font-mono text-slate-400 tabular-nums">{subject.subjectCode}</span>
                     )}
@@ -944,10 +999,10 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                   <h3 className="text-sm sm:text-base font-extrabold text-slate-900 group-hover:text-[#064E3B] transition-colors">{subject.subjectName}</h3>
                 </div>
                 
-                <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100">
-                  <div className="flex items-center gap-2">
-                    <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md text-[11px] font-bold">{subject.className}</span>
-                    <span className="text-[11px] text-slate-400 tabular-nums">{subject.sks} ساعات</span>
+                <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md text-[11px] font-bold truncate">{subject.className}</span>
+                    <span className="text-[11px] text-slate-400 tabular-nums shrink-0">{subject.sks} ساعات</span>
                   </div>
                   <div className="w-7 h-7 rounded-lg bg-emerald-50 text-[#064E3B] group-hover:bg-[#064E3B] group-hover:text-white transition-colors flex items-center justify-center">
                     <svg className="w-3.5 h-3.5 rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M9 5l7 7-7 7" /></svg>
@@ -1123,7 +1178,12 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
           {/* STATUS NOTIFICATION BANNER */}
           {activeTab !== 'recap' && activeTab !== 'remidi' && (
             <div className="px-3.5 pt-3 sm:px-5">
-              {!isSemActive ? (
+              {!canEditCurrentSem || editableStudentsForCurrentSem.length === 0 ? (
+                <div className="bg-slate-100 border border-slate-200 rounded-xl p-2.5 sm:p-3 text-slate-700 text-xs flex items-center gap-2">
+                  <svg className="w-4 h-4 text-slate-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                  <span><strong>للعرض فقط:</strong> رصد درجات {activeTab === 'sem1' ? 'الفصل الأول' : 'الفصل الثاني'} مخصص لمدرس {activeTab === 'sem1' ? 'الفصل الأول' : 'الفصل الثاني'} فقط.</span>
+                </div>
+              ) : !isSemActive ? (
                 <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-2.5 sm:p-3 text-amber-900 text-xs flex items-center gap-2">
                   <svg className="w-4 h-4 text-amber-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
                   <span><strong>الرصد مغلق:</strong> فترة إدخال الدرجات لهذا الفصل مغلقة من قِبل الإدارة.</span>
@@ -1244,7 +1304,14 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                         <div className="col-span-4 flex items-center gap-2 min-w-0">
                           <span className="md:hidden text-xs font-bold text-slate-400 tabular-nums shrink-0">#{idx + 1}</span>
                           <div className="min-w-0">
-                            <span className="font-bold text-slate-900 text-xs sm:text-sm block truncate">{item.studentName}</span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-900 text-xs sm:text-sm truncate">{item.studentName}</span>
+                              {selectedSubject.isGroupView && item.className && (
+                                <span className="text-[10px] font-extrabold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded shrink-0">
+                                  {item.className}
+                                </span>
+                              )}
+                            </div>
                             <span className="text-[10px] text-slate-400 font-mono tabular-nums">{item.studentId}</span>
                           </div>
                         </div>
@@ -1351,7 +1418,14 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                         <div className="col-span-4 flex items-center gap-2 min-w-0">
                           <span className="md:hidden text-xs font-bold text-slate-400 tabular-nums shrink-0">#{idx + 1}</span>
                           <div className="min-w-0">
-                            <span className="font-bold text-slate-900 text-xs sm:text-sm block truncate">{item.student.name}</span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-900 text-xs sm:text-sm truncate">{item.student.name}</span>
+                              {selectedSubject.isGroupView && item.className && (
+                                <span className="text-[10px] font-extrabold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded shrink-0">
+                                  {item.className}
+                                </span>
+                              )}
+                            </div>
                             <span className="text-[10px] text-slate-400 font-mono tabular-nums">{item.student.id}</span>
                           </div>
                         </div>
@@ -1371,7 +1445,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                                 value={uasRaw}
                                 max={100}
                                 onChange={(val) => handleGradeChange(item.student.id, activeTab === 'sem1' ? 'sem1_uas' : 'sem2_uas', val)}
-                                disabled={isLocked}
+                                disabled={isLocked || !(activeTab === 'sem1' ? item.canEditSem1 : item.canEditSem2)}
                                 highlight={true}
                                 rowIndex={idx}
                                 colKey="uas"
@@ -1383,7 +1457,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                                   value={utsRaw}
                                   max={20}
                                   onChange={(val) => handleGradeChange(item.student.id, activeTab === 'sem1' ? 'sem1_uts' : 'sem2_uts', val)}
-                                  disabled={isLocked}
+                                  disabled={isLocked || !(activeTab === 'sem1' ? item.canEditSem1 : item.canEditSem2)}
                                   rowIndex={idx}
                                   colKey="uts"
                                 />
@@ -1392,7 +1466,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                                   value={uasRaw}
                                   max={80}
                                   onChange={(val) => handleGradeChange(item.student.id, activeTab === 'sem1' ? 'sem1_uas' : 'sem2_uas', val)}
-                                  disabled={isLocked}
+                                  disabled={isLocked || !(activeTab === 'sem1' ? item.canEditSem1 : item.canEditSem2)}
                                   rowIndex={idx}
                                   colKey="uas"
                                 />
@@ -1500,7 +1574,9 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
             <div className="sticky bottom-0 left-0 right-0 p-3 sm:p-3.5 bg-white/95 backdrop-blur-md border-t border-slate-200 z-30">
               <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5">
                 <div className="text-xs text-slate-500 flex items-center gap-2">
-                  {!isSemActive ? (
+                  {!canEditCurrentSem || editableStudentsForCurrentSem.length === 0 ? (
+                    <span className="text-slate-600 font-bold">هذا الفصل مخصص لمدرس آخر (للعرض فقط).</span>
+                  ) : !isSemActive ? (
                     <span className="text-amber-700 font-bold">الفصل مغلق من قبل الإدارة.</span>
                   ) : !isSubmitted ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -1509,7 +1585,7 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                           : 'bg-amber-50 text-amber-800 border-amber-200'
                       }`}>
-                        تم تعبئة {filledStudentsCount} من {studentsData.length} طالب
+                        تم تعبئة {filledStudentsCount} من {editableStudentsForCurrentSem.length} طالب
                       </span>
                       <span className="hidden sm:inline text-slate-600 font-bold">
                         {isAllStudentsFilled ? 'جميع الخانات مكتملة، جاهز للحفظ.' : 'يجب تعبئة جميع الخانات الفارغة أولاً قبل الحفظ.'}
@@ -1523,7 +1599,11 @@ const LecturerDashboard: React.FC<LecturerDashboardProps> = ({ user }) => {
                 </div>
 
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                  {!isSemActive ? (
+                  {!canEditCurrentSem || editableStudentsForCurrentSem.length === 0 ? (
+                    <div className="w-full sm:w-auto text-center px-4 py-2 bg-slate-100 text-slate-500 rounded-xl text-xs font-bold border border-slate-200">
+                      للعرض فقط
+                    </div>
+                  ) : !isSemActive ? (
                     <div className="w-full sm:w-auto text-center px-4 py-2 bg-slate-100 text-slate-500 rounded-xl text-xs font-bold border border-slate-200">
                       مغلق
                     </div>
