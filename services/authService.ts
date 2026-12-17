@@ -1,7 +1,9 @@
 import { User } from '../types';
 import { apiGet, apiPost } from './apiClient';
 import { cleanUserData, notifyListeners, resetStore, store } from './store';
-import { safeString } from './roleHelpers';
+import { normalizeWhatsAppPhone, safeString } from './roleHelpers';
+
+export const DEFAULT_SUPPORT_WA_PHONE = '6282116031348';
 
 export const checkSession = async (): Promise<User | null> => {
   try {
@@ -39,7 +41,7 @@ export const logout = async (): Promise<void> => {
   try {
     await apiPost('LOGOUT', {}, 0);
   } catch {
-    // Tetap bersihkan state lokal sekalipun jaringan sedang terputus
+    // Keep clearing local state even if network is disconnected
   } finally {
     resetStore();
   }
@@ -82,4 +84,28 @@ export const changePassword = async (
     return cleaned || null;
   }
   return null;
+};
+
+export const getPublicSupportContacts = async (): Promise<{
+  adminPutraPhone: string;
+  adminPutriPhone: string;
+}> => {
+  try {
+    const res = await apiGet<{
+      success?: boolean;
+      adminPutraPhone?: string;
+      adminPutriPhone?: string;
+    }>({ action: 'PUBLIC_SUPPORT_CONTACTS' }, 0);
+    const putra = normalizeWhatsAppPhone(res?.adminPutraPhone) || DEFAULT_SUPPORT_WA_PHONE;
+    const putri = normalizeWhatsAppPhone(res?.adminPutriPhone) || putra;
+    return {
+      adminPutraPhone: putra,
+      adminPutriPhone: putri
+    };
+  } catch {
+    return {
+      adminPutraPhone: DEFAULT_SUPPORT_WA_PHONE,
+      adminPutriPhone: DEFAULT_SUPPORT_WA_PHONE
+    };
+  }
 };

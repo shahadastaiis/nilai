@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { login } from '../services/dataService';
+import React, { useState, useEffect } from 'react';
+import { DEFAULT_SUPPORT_WA_PHONE, getPublicSupportContacts, login } from '../services/dataService';
 import { User } from '../types';
 
 interface LoginProps {
@@ -13,6 +13,45 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Forgot password modal state (WhatsApp Admin support)
+  const [showForgotModal, setShowForgotModal] = useState(false);
+  const [forgotAccountId, setForgotAccountId] = useState('');
+  const [forgotName, setForgotName] = useState('');
+  const [forgotRole, setForgotRole] = useState<'STUDENT' | 'LECTURER'>('STUDENT');
+  const [forgotGender, setForgotGender] = useState<'MALE' | 'FEMALE'>('MALE');
+  const [supportPhones, setSupportPhones] = useState({
+    adminPutraPhone: DEFAULT_SUPPORT_WA_PHONE,
+    adminPutriPhone: DEFAULT_SUPPORT_WA_PHONE
+  });
+
+  useEffect(() => {
+    let active = true;
+    getPublicSupportContacts().then((phones) => {
+      if (active) setSupportPhones(phones);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const openForgotModal = () => {
+    setForgotAccountId(id.trim());
+    setShowForgotModal(true);
+  };
+
+  const buildForgotWhatsAppUrl = () => {
+    const phone =
+      forgotGender === 'FEMALE'
+        ? supportPhones.adminPutriPhone || supportPhones.adminPutraPhone || DEFAULT_SUPPORT_WA_PHONE
+        : supportPhones.adminPutraPhone || DEFAULT_SUPPORT_WA_PHONE;
+    const roleLabel = forgotRole === 'STUDENT' ? 'طالب / طالبة' : 'عضو هيئة التدريس';
+    const sectionLabel = forgotGender === 'FEMALE' ? 'قسم البنات' : 'قسم البنين';
+    const idLine = forgotAccountId.trim() ? `\n- الرقم الأكاديمي / الوظيفي: ${forgotAccountId.trim()}` : '';
+    const nameLine = forgotName.trim() ? `\n- الاسم الكامل: ${forgotName.trim()}` : '';
+    const text = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية بجامعة الإمام الشافعي (${sectionLabel})،\n\nأرجو التكرم بالمساعدة في إعادة تعيين كلمة المرور لحسابي في نظام الامتحانات والدرجات:\n- الصفة: ${roleLabel}${idLine}${nameLine}\n\nوجزاكم الله خيراً.`;
+    return `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,11 +127,11 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
       </div>
 
       {/* --- FORM SECTION --- */}
-      <div className="w-full lg:w-1/2 flex flex-col justify-center items-center p-6 sm:p-10 lg:p-16 z-10 relative">
-        <div className="w-full max-w-[420px] bg-white p-8 md:p-10 rounded-3xl shadow-sm border border-slate-200/80">
+      <div className="w-full lg:w-1/2 flex flex-col justify-center items-center p-5 sm:p-10 lg:p-16 z-10 relative">
+        <div className="w-full max-w-[420px] bg-white p-6 sm:p-8 md:p-10 rounded-3xl shadow-sm border border-slate-200/80">
           
           {/* Header */}
-          <div className="text-center lg:text-right mb-8">
+          <div className="text-center lg:text-right mb-7 sm:mb-8">
             <div className="lg:hidden w-16 h-16 bg-emerald-50 rounded-2xl p-2.5 mx-auto mb-4 border border-emerald-100 flex items-center justify-center">
               <img src={logoUrl} alt="شعار الجامعة" referrerPolicy="no-referrer" className="w-full h-full object-contain" />
             </div>
@@ -132,9 +171,18 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  كلمة المرور
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-slate-700">
+                    كلمة المرور
+                  </label>
+                  <button
+                    type="button"
+                    onClick={openForgotModal}
+                    className="text-[11px] font-extrabold text-[#064E3B] hover:text-emerald-700 hover:underline cursor-pointer whitespace-nowrap py-0.5"
+                  >
+                    نسيت كلمة المرور؟
+                  </button>
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
@@ -151,7 +199,7 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
                   <button
                     type="button"
                     onClick={() => setShowPassword(prev => !prev)}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#064E3B] transition-colors p-1 rounded-lg focus:outline-none"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#064E3B] transition-colors p-1 rounded-lg focus:outline-none cursor-pointer"
                     title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
                     aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
                   >
@@ -173,7 +221,7 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 px-6 rounded-xl text-white bg-[#064E3B] hover:bg-emerald-800 font-bold text-sm transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap"
+              className="w-full py-3 px-6 rounded-xl text-white bg-[#064E3B] hover:bg-emerald-800 font-bold text-sm transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
             >
               {loading ? (
                 <>
@@ -189,11 +237,137 @@ const Login: React.FC<LoginProps> = ({ onLogin, logoUrl }) => {
             </button>
           </form>
 
-          <div className="mt-8 text-center border-t border-slate-100 pt-5">
+          <div className="mt-7 sm:mt-8 text-center border-t border-slate-100 pt-5 space-y-2">
             <p className="text-[11px] text-slate-400 font-bold">نظام الامتحانات والدرجات · جامعة الإمام الشافعي</p>
           </div>
         </div>
       </div>
+
+      {/* --- FORGOT PASSWORD WHATSAPP MODAL --- */}
+      {showForgotModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-xs p-0 sm:p-4" dir="rtl">
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-fade-in">
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-3 sm:hidden" />
+
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 text-[#064E3B] flex items-center justify-center shrink-0">
+                  <svg className="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+                  </svg>
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900">استعادة كلمة المرور</h3>
+                  <p className="text-[11px] font-bold text-slate-400">تواصل مباشر مع الإدارة الأكاديمية عبر واتساب</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowForgotModal(false)}
+                className="w-9 h-9 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 text-xs text-slate-600 leading-relaxed font-medium">
+                لإعادة تعيين كلمة المرور، أرسل طلبك للإدارة الأكاديمية لتزويدك بكلمة مرور مؤقتة، وبعد تسجيل الدخول سيطلب منك النظام كتابة كلمة مرور جديدة خاصة بك.
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1.5">الصفة</label>
+                  <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setForgotRole('STUDENT')}
+                      className={`py-2 px-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap cursor-pointer ${
+                        forgotRole === 'STUDENT' ? 'bg-white text-[#064E3B] shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      طالب
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForgotRole('LECTURER')}
+                      className={`py-2 px-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap cursor-pointer ${
+                        forgotRole === 'LECTURER' ? 'bg-white text-[#064E3B] shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      مدرس
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1.5">القسم</label>
+                  <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setForgotGender('MALE')}
+                      className={`py-2 px-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap cursor-pointer ${
+                        forgotGender === 'MALE' ? 'bg-white text-[#064E3B] shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      البنين
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForgotGender('FEMALE')}
+                      className={`py-2 px-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap cursor-pointer ${
+                        forgotGender === 'FEMALE' ? 'bg-white text-[#064E3B] shadow-2xs' : 'text-slate-500'
+                      }`}
+                    >
+                      البنات
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">الرقم الأكاديمي / الوظيفي</label>
+                  <input
+                    type="text"
+                    value={forgotAccountId}
+                    onChange={(e) => setForgotAccountId(e.target.value)}
+                    placeholder="مثال: 2024001"
+                    dir="ltr"
+                    className="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-800 text-left focus:bg-white focus:border-[#064E3B] outline-none tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">الاسم الكامل (اختياري)</label>
+                  <input
+                    type="text"
+                    value={forgotName}
+                    onChange={(e) => setForgotName(e.target.value)}
+                    placeholder="اكتب اسمك"
+                    className="w-full h-11 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white focus:border-[#064E3B] outline-none"
+                  />
+                </div>
+              </div>
+
+              <a
+                href={buildForgotWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setShowForgotModal(false)}
+                className="w-full h-12 rounded-xl bg-[#25D366] hover:bg-[#20ba59] text-white font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-sm whitespace-nowrap"
+              >
+                <svg className="w-4.5 h-4.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                </svg>
+                <span>
+                  {forgotGender === 'FEMALE' ? 'مراسلة إدارة قسم البنات عبر واتساب' : 'مراسلة إدارة قسم البنين عبر واتساب'}
+                </span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

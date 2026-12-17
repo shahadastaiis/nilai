@@ -20,6 +20,7 @@ import { RecapManager } from './admin/RecapManager';
 import { KhsManager } from './admin/KhsManager';
 import { RemidiAdminManager } from './admin/RemidiAdminManager';
 import { AdminWhatsAppSettingsManager } from './admin/AdminWhatsAppSettingsManager';
+import RoleUserGuide from './RoleUserGuide';
 
 interface AdminDashboardProps {
   user: User;
@@ -89,7 +90,22 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
   }, [refreshKey]);
 
   const isExamOnlyAdmin = checkExamOnlyAdmin(user);
-  const effectiveMenu = isExamOnlyAdmin ? 'questions' : activeMenu;
+  const effectiveMenu = isExamOnlyAdmin ? (activeMenu === 'guide' ? 'guide' : 'questions') : activeMenu;
+  const [previousNonGuideMenu, setPreviousNonGuideMenu] = useState<string>(isExamOnlyAdmin ? 'questions' : 'students');
+
+  useEffect(() => {
+    if (effectiveMenu !== 'guide') {
+      setPreviousNonGuideMenu(effectiveMenu);
+    }
+  }, [effectiveMenu]);
+
+  const handleToggleGuide = () => {
+    if (effectiveMenu === 'guide') {
+      onMenuChange(isExamOnlyAdmin ? 'questions' : (previousNonGuideMenu || 'students'));
+    } else {
+      onMenuChange('guide');
+    }
+  };
 
   const handleReload = async () => {
     setReloading(true);
@@ -146,6 +162,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
           {effectiveMenu === 'whatsapp' && 'إعدادات أرقام واتساب الإدارة'}
           {effectiveMenu === 'report' && 'تقارير وكشوف الدرجات'}
           {effectiveMenu === 'khs' && 'السجل الأكاديمي التراكمي'}
+          {effectiveMenu === 'guide' && 'دليل الاستخدام'}
         </h2>
         <p className="text-slate-400 font-bold text-[10px] sm:text-xs mt-0.5 truncate">
           {isExamOnlyAdmin ? 'لوحة إدارة ومراجعة أسئلة الاختبارات' : 'لوحة تحكم نظام الامتحانات والدرجات'}
@@ -153,7 +170,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
-        {effectiveMenu !== 'khs' && effectiveMenu !== 'whatsapp' && (
+        {effectiveMenu !== 'khs' && effectiveMenu !== 'whatsapp' && effectiveMenu !== 'guide' && (
           <div className="bg-slate-50 h-9 px-2.5 rounded-xl border border-slate-200/80 flex items-center gap-1.5">
             <span className="text-[10px] font-bold text-slate-400 whitespace-nowrap hidden sm:inline">العام:</span>
             <select
@@ -168,16 +185,34 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
         )}
 
         <button
-          onClick={handleReload}
-          disabled={reloading}
-          className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 hover:text-[#064E3B] hover:bg-emerald-50 hover:border-emerald-200 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center shrink-0 cursor-pointer"
-          title="تحديث البيانات"
-          aria-label="تحديث البيانات"
+          onClick={handleToggleGuide}
+          className={`h-9 px-2.5 sm:px-3 rounded-xl border transition-all flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-xs font-extrabold whitespace-nowrap ${
+            effectiveMenu === 'guide'
+              ? 'bg-[#064E3B] text-white border-[#064E3B] shadow-2xs'
+              : 'bg-slate-50 border-slate-200/80 text-slate-600 hover:text-[#064E3B] hover:bg-emerald-50 hover:border-emerald-200'
+          }`}
+          title={effectiveMenu === 'guide' ? 'العودة للوحة' : 'دليل الاستخدام'}
+          aria-label={effectiveMenu === 'guide' ? 'العودة للوحة' : 'دليل الاستخدام'}
         >
-          <svg className={`w-4 h-4 ${reloading ? 'animate-spin text-[#064E3B]' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
           </svg>
+          <span className="hidden sm:inline">{effectiveMenu === 'guide' ? 'رجوع' : 'الدليل'}</span>
         </button>
+
+        {effectiveMenu !== 'guide' && (
+          <button
+            onClick={handleReload}
+            disabled={reloading}
+            className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 hover:text-[#064E3B] hover:bg-emerald-50 hover:border-emerald-200 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center shrink-0 cursor-pointer"
+            title="تحديث البيانات"
+            aria-label="تحديث البيانات"
+          >
+            <svg className={`w-4 h-4 ${reloading ? 'animate-spin text-[#064E3B]' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -199,10 +234,11 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
         { id: 'report', label: 'التقارير' },
         { id: 'khs', label: 'السجل التراكمي' }
       ];
-    } else if (['settings', 'whatsapp'].includes(effectiveMenu)) {
+    } else if (['settings', 'whatsapp', 'guide'].includes(effectiveMenu)) {
       items = [
         { id: 'settings', label: 'الإعدادات' },
-        { id: 'whatsapp', label: 'أرقام الواتساب' }
+        { id: 'whatsapp', label: 'أرقام الواتساب' },
+        { id: 'guide', label: 'دليل الاستخدام' }
       ];
     } else {
       return null;
@@ -240,7 +276,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
         {!isExamOnlyAdmin && effectiveMenu === 'lecturers' && <MasterUserManager role={Role.LECTURER} isFemaleAdmin={isFemaleAdmin} refreshKey={refreshKey} />}
         {!isExamOnlyAdmin && effectiveMenu === 'subjects' && <MasterSubjectManager refreshKey={refreshKey} />}
         {!isExamOnlyAdmin && effectiveMenu === 'classes' && <ClassTransactionManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
-        {(isExamOnlyAdmin || effectiveMenu === 'questions') && (
+        {(isExamOnlyAdmin && effectiveMenu === 'questions') || (!isExamOnlyAdmin && effectiveMenu === 'questions') ? (
           <ExamAdminSection
             user={user}
             yearId={selectedYear}
@@ -248,7 +284,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
             refreshKey={refreshKey}
             logoUrl={logoUrl}
           />
-        )}
+        ) : null}
         {!isExamOnlyAdmin && effectiveMenu === 'remidi' && <RemidiAdminManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
         {!isExamOnlyAdmin && effectiveMenu === 'settings' && <GradeSettingsManager yearId={selectedYear} refreshKey={refreshKey} isFemaleAdmin={isFemaleAdmin} />}
         {!isExamOnlyAdmin && effectiveMenu === 'whatsapp' && <AdminWhatsAppSettingsManager refreshKey={refreshKey} />}
@@ -262,6 +298,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({ user, logoUrl, activeMe
             isFemaleAdmin={isFemaleAdmin}
           />
         )}
+        {effectiveMenu === 'guide' && <RoleUserGuide user={user} />}
       </div>
     </div>
   );

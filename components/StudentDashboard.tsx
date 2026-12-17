@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { User, AcademicYear, GradeStatus, RemidiRecord } from '../types';
 import { getAcademicYears, getStudentGrades, reloadSpecificData, getStudentRemidiData, generatePdf, subscribeToData } from '../services/dataService';
 import { showSuccess, showError } from '../utils/swal';
+import RoleUserGuide from './RoleUserGuide';
 
 interface StudentDashboardProps {
   user: User;
@@ -16,7 +17,7 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
   const [refreshKey, setRefreshKey] = useState(0);
   const [downloadingPdf, setDownloadingPdf] = useState<'SEM1' | 'SEM2' | 'YEARLY' | null>(null);
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
-  const [activeTab, setActiveTab] = useState<'grades' | 'remidi'>('grades');
+  const [activeTab, setActiveTab] = useState<'grades' | 'remidi' | 'guide'>('grades');
   const [remidiData, setRemidiData] = useState<{
     hasFailingGrades: boolean;
     eligibleRecords: RemidiRecord[];
@@ -237,28 +238,28 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
 
       {/* Navigation Tabs + Single Icon-Only Download PDF Trigger */}
       <div className="flex items-center justify-between gap-2 relative">
-        <div className="bg-white p-1 rounded-xl shadow-2xs border border-slate-200/80 flex gap-1 flex-1 sm:flex-initial">
+        <div className="bg-white p-1 rounded-xl shadow-2xs border border-slate-200/80 flex gap-1 flex-1 sm:flex-initial overflow-x-auto no-scrollbar">
           <button
             onClick={() => setActiveTab('grades')}
-            className={`flex-1 sm:flex-initial py-2 px-3.5 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`flex-1 sm:flex-initial py-2 px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'grades'
                 ? 'bg-[#064E3B] text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+            <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
             <span>كشف الدرجات</span>
           </button>
 
           <button
             onClick={() => setActiveTab('remidi')}
-            className={`flex-1 sm:flex-initial py-2 px-3.5 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 relative whitespace-nowrap cursor-pointer ${
+            className={`flex-1 sm:flex-initial py-2 px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 relative whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'remidi'
                 ? 'bg-[#064E3B] text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
+            <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
             <span>التكميلي</span>
             {remidiData.eligibleRecords.length > 0 && (
               <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-extrabold tabular-nums ${
@@ -267,6 +268,19 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
                 {remidiData.eligibleRecords.length}
               </span>
             )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('guide')}
+            className={`flex-1 sm:flex-initial py-2 px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'guide'
+                ? 'bg-[#064E3B] text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+            <span className="sm:hidden">الدليل</span>
+            <span className="hidden sm:inline">دليل الاستخدام</span>
           </button>
         </div>
 
@@ -358,7 +372,9 @@ const StudentDashboard: React.FC<StudentDashboardProps> = ({ user }) => {
         </div>
       </div>
 
-      {loading ? (
+      {activeTab === 'guide' ? (
+        <RoleUserGuide user={user} />
+      ) : loading ? (
         <div className="grid gap-2.5">
           {[1, 2, 3].map(i => <div key={i} className="h-18 bg-white rounded-2xl border border-slate-100 animate-pulse" />)}
         </div>

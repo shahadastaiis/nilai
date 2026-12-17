@@ -78,9 +78,17 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
     const handleSaveEdit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!editingUser) return;
+        const cleanNewPass = (editingUser.password || '').trim();
+        if (cleanNewPass !== '' && cleanNewPass.length < 8) {
+            showError('كلمة المرور المؤقتة يجب أن تتكون من 8 خانات على الأقل.');
+            return;
+        }
         try {
-            await updateUser(editingUser);
-            showSuccess('تم تحديث البيانات بنجاح');
+            await updateUser({
+                ...editingUser,
+                password: cleanNewPass
+            });
+            showSuccess(cleanNewPass ? 'تم تحديث البيانات وتعيين كلمة المرور المؤقتة بنجاح' : 'تم تحديث البيانات بنجاح');
             const d = await getAdminData();
             let list = role === Role.STUDENT ? d.students : d.lecturers;
             if (isFemaleAdmin) list = list.filter(u => u.gender === 'FEMALE');
@@ -89,6 +97,13 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
         } catch (err: any) {
             showError(err.message || 'فشل تحديث البيانات');
         }
+    };
+
+    const generateTempPasswordFor = (userId: string): string => {
+        const cleanId = String(userId || '').replace(/\s+/g, '');
+        const candidate = `Stai${cleanId || '2026'}`;
+        if (candidate.length >= 8 && /[0-9]/.test(candidate)) return candidate;
+        return `${candidate}2026`.slice(0, Math.max(8, candidate.length + 4));
     };
 
     const downloadTemplate = async () => {
@@ -106,6 +121,8 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
         u.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
         u.id.includes(searchTerm)
     );
+
+    const canAdminResetPassword = !isFemaleAdmin || role === Role.STUDENT;
 
     return (
         <div className="space-y-4">
@@ -125,7 +142,7 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
                      <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1.5 rounded-xl tabular-nums">
                          الإجمالي: {filteredUsers.length}
                      </span>
-                     <button onClick={downloadTemplate} disabled={importing} className="px-3.5 py-2 text-[#064E3B] bg-emerald-50 border border-emerald-200/70 hover:bg-emerald-100 rounded-xl font-extrabold text-xs transition-colors disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap">
+                     <button onClick={downloadTemplate} disabled={importing} className="px-3.5 py-2 text-[#064E3B] bg-emerald-50 border border-emerald-200/70 hover:bg-emerald-100 rounded-xl font-extrabold text-xs transition-colors disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap cursor-pointer">
                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
                          <span>نموذج</span>
                      </button>
@@ -168,9 +185,9 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
                                     </td>
                                     <td className="py-3 px-4 text-center">
                                         <button 
-                                            onClick={() => setEditingUser({ ...u })}
-                                            className="text-slate-400 hover:text-[#064E3B] bg-slate-50 hover:bg-emerald-50 p-1.5 rounded-lg transition-colors border border-slate-200/80"
-                                            title="تعديل"
+                                            onClick={() => setEditingUser({ ...u, password: '' })}
+                                            className="text-slate-400 hover:text-[#064E3B] bg-slate-50 hover:bg-emerald-50 p-1.5 rounded-lg transition-colors border border-slate-200/80 cursor-pointer"
+                                            title="تعديل وإعادة تعيين كلمة المرور"
                                         >
                                             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -191,13 +208,14 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
 
             {/* EDIT USER MODAL */}
             {editingUser && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs" dir="rtl">
-                    <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200">
+                <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4 backdrop-blur-xs" dir="rtl">
+                    <div className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200">
+                        <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mb-3 sm:hidden" />
                         <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
                             <h3 className="text-base font-extrabold text-slate-900">
                                 تعديل بيانات {role === Role.STUDENT ? 'الطالب' : 'المدرس'}
                             </h3>
-                            <button onClick={() => setEditingUser(null)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                            <button onClick={() => setEditingUser(null)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer">
                                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                             </button>
                         </div>
@@ -232,27 +250,43 @@ export const MasterUserManager = ({ role, isFemaleAdmin, refreshKey }: { role: R
                                     <option value="FEMALE">أنثى</option>
                                 </select>
                             </div>
-                            <div>
-                                <label className="block text-xs font-bold text-slate-600 mb-1">كلمة المرور</label>
-                                <input 
-                                    type="text" 
-                                    required 
-                                    value={editingUser.password} 
-                                    onChange={e => setEditingUser({ ...editingUser, password: e.target.value })}
-                                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono tabular-nums font-bold text-slate-800 focus:outline-none focus:border-[#064E3B]"
-                                />
-                            </div>
+                            {canAdminResetPassword && (
+                                <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 space-y-2">
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                        <label className="block text-xs font-bold text-slate-700">إعادة تعيين كلمة المرور (اختياري)</label>
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditingUser({ ...editingUser, password: generateTempPasswordFor(editingUser.id) })}
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#064E3B] border border-emerald-200 text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                                        >
+                                            تعيين كلمة مؤقتة تلقائياً
+                                        </button>
+                                    </div>
+                                    <input 
+                                        type="text" 
+                                        value={editingUser.password || ''} 
+                                        onChange={e => setEditingUser({ ...editingUser, password: e.target.value })}
+                                        placeholder="اتركه فارغاً للإبقاء على كلمة المرور الحالية"
+                                        dir="ltr"
+                                        minLength={8}
+                                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono tabular-nums font-bold text-slate-800 text-left focus:outline-none focus:border-[#064E3B]"
+                                    />
+                                    <p className="text-[10px] font-bold text-slate-500 leading-relaxed">
+                                        عند إدخال كلمة مرور جديدة (8 خانات فأكثر)، سيُلزم النظام صاحب الحساب بتعيين كلمة مرور خاصة به فور تسجيل دخوله القادم.
+                                    </p>
+                                </div>
+                            )}
                             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                                 <button 
                                     type="button" 
                                     onClick={() => setEditingUser(null)}
-                                    className="px-4 py-2 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded-xl text-xs font-bold transition-colors"
+                                    className="px-4 py-2 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
                                 >
                                     إلغاء
                                 </button>
                                 <button 
                                     type="submit"
-                                    className="px-5 py-2 bg-[#064E3B] text-white hover:bg-emerald-800 rounded-xl text-xs font-extrabold shadow-xs transition-all"
+                                    className="px-5 py-2 bg-[#064E3B] text-white hover:bg-emerald-800 rounded-xl text-xs font-extrabold shadow-xs transition-all cursor-pointer"
                                 >
                                     حفظ
                                 </button>

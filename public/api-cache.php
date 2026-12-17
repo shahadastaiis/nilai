@@ -1198,6 +1198,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         exit;
     }
 
+    // 2b. PUBLIC_SUPPORT_CONTACTS (hanya mengembalikan nomor WA Admin Putra & Putri untuk bantuan lupa sandi)
+    if ($action === 'PUBLIC_SUPPORT_CONTACTS') {
+        $waRows = array();
+        if ($USE_MYSQL) {
+            try {
+                $pdo = get_mysql_pdo();
+                $waRows = siakad_mysql_read_entity($pdo, 'admin_whatsapp');
+            } catch (Throwable $e) {
+                $waRows = array();
+            }
+        } else {
+            $bundle = get_dataset_for_internal_use($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, false, true);
+            if ($bundle && isset($bundle['data']['admin_whatsapp'])) {
+                $waRows = $bundle['data']['admin_whatsapp'];
+            }
+        }
+        $putraPhone = '';
+        $putriPhone = '';
+        if (is_array($waRows)) {
+            if (isset($waRows['adminPutraPhone']) || isset($waRows['adminPutriPhone'])) {
+                $putraPhone = trim((string)(isset($waRows['adminPutraPhone']) ? $waRows['adminPutraPhone'] : ''));
+                $putriPhone = trim((string)(isset($waRows['adminPutriPhone']) ? $waRows['adminPutriPhone'] : ''));
+            } else {
+                foreach ($waRows as $row) {
+                    if (!is_array($row)) continue;
+                    $k = isset($row['key']) ? trim((string)$row['key']) : '';
+                    $p = isset($row['phone']) ? trim((string)$row['phone']) : '';
+                    if ($k === 'adminPutraPhone' && $p !== '') $putraPhone = $p;
+                    if ($k === 'adminPutriPhone' && $p !== '') $putriPhone = $p;
+                }
+            }
+        }
+        echo json_encode(array(
+            'success' => true,
+            'adminPutraPhone' => $putraPhone,
+            'adminPutriPhone' => $putriPhone,
+        ), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
     // Seluruh endpoint GET lainnya WAJIB sudah login & bebas mustChangePassword!
     $needDatasetForGet = !($USE_MYSQL && $action === 'METADATA');
     $auth = require_authenticated_actor($GAS_URL, $API_SECRET, $CACHE_FILE, $CACHE_MAX_AGE_SECONDS, $SESSION_SECRET, false, $needDatasetForGet);
