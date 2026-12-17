@@ -33,6 +33,8 @@ interface GuideFaq {
 
 type GuideAudience = 'STUDENT' | 'LECTURER' | 'ADMIN' | 'EXAM_ADMIN';
 
+const LECTURER_GUIDE_PDF_URL = './dalil-al-mudarris.pdf?v=20261217';
+
 const PinBadge: React.FC<{ n: number }> = ({ n }) => (
   <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#064E3B] text-white text-[10px] font-extrabold tabular-nums shrink-0 shadow-2xs">
     {n}
@@ -307,207 +309,7 @@ export const RoleUserGuide: React.FC<{ user: User }> = ({ user }) => {
     }
 
     if (audience === 'LECTURER') {
-      return [
-        {
-          id: 'lec-nav',
-          indexLabel: '01',
-          shortTab: 'البوابة والمقررات',
-          title: 'التنقل في بوابة المدرس واختيار المقرر',
-          subtitle: 'التبديل بين رصد الدرجات وإعداد الأسئلة وفهم شارات المقرر',
-          steps: [
-            { num: 1, title: 'اختر وضع العمل والعام الدراسي', desc: 'من الأعلى بدّل بين «رصد الدرجات» و«إعداد الأسئلة»، وحدد العام الدراسي.' },
-            { num: 2, title: 'فهم شارات بطاقة المقرر', desc: '«مجموعتي (X طالب)» تعني مقرراً مشتركاً بين عدة مدرسين؛ و«ف1 فقط / ف2 فقط» تعني تدريس فصل واحد فقط.' },
-            { num: 3, title: 'فتح المقرر', desc: 'اضغط على بطاقة أي مقرر للدخول إلى كشف طلابه ورصد الدرجات.' }
-          ],
-          renderMockup: () => (
-            <MockupShell title="بوابة المدرس · القائمة الرئيسية">
-              <div className="bg-white rounded-xl border border-slate-200 p-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-[10px] font-extrabold">
-                  <span className="bg-[#064E3B] text-white px-2.5 py-1 rounded-md">رصد الدرجات</span>
-                  <span className="text-slate-600 px-2.5 py-1">إعداد الأسئلة</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <PinBadge n={1} />
-                  <span className="text-[10px] font-extrabold text-[#064E3B] bg-slate-50 border border-slate-200 px-2 py-1 rounded-lg tabular-nums">1446/1447</span>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div className="bg-white rounded-xl border border-slate-200 p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="flex items-center gap-1 flex-wrap">
-                      <span className="bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded text-[9px] font-extrabold">قيد الرصد</span>
-                      <span className="bg-emerald-100 text-[#064E3B] px-1.5 py-0.5 rounded text-[9px] font-extrabold tabular-nums">مجموعتي (12 طالب)</span>
-                    </div>
-                    <PinBadge n={2} />
-                  </div>
-                  <div className="text-xs font-extrabold text-slate-900">الإنشاء العربي</div>
-                  <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 text-[10px]">
-                    <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-bold">التمهيدية 1 و 2</span>
-                    <PinBadge n={3} />
-                  </div>
-                </div>
-                <div className="bg-white rounded-xl border border-slate-200 p-2.5 space-y-2">
-                  <div className="flex items-center gap-1">
-                    <span className="bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded text-[9px] font-extrabold">منشور</span>
-                    <span className="bg-amber-50 text-amber-800 px-1.5 py-0.5 rounded text-[9px] font-extrabold">ف2 فقط</span>
-                  </div>
-                  <div className="text-xs font-extrabold text-slate-900">البلاغة</div>
-                  <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 text-[10px]">
-                    <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-bold">السنة الثانية</span>
-                    <span className="text-emerald-700 font-bold">← فتح</span>
-                  </div>
-                </div>
-              </div>
-            </MockupShell>
-          )
-        },
-        {
-          id: 'lec-grades',
-          indexLabel: '02',
-          shortTab: 'رصد الدرجات',
-          title: 'إدخال الدرجات الفصلية وحفظها',
-          subtitle: 'اختيار النمط التفصيلي أو المباشر وإكمال جميع الخانات قبل القفل',
-          steps: [
-            { num: 1, title: 'تحديد التبويب (الفصل الأول / الثاني)', desc: 'يُفتح الإدخال فقط عندما يكون الفصل الدراسي مفتوحاً من قِبل الإدارة.' },
-            { num: 2, title: 'اختيار نمط الرصد', desc: 'استخدم زر التبديل للتغيير بين «النمط التفصيلي» (نصفي 20 + نهائي 80) أو «الدرجة المباشرة» (0-100).' },
-            { num: 3, title: 'تعبئة جميع الطلاب ثم «حفظ»', desc: 'لا يمكن الحفظ إذا بقيت خانة فارغة. بعد الحفظ تُقفل الدرجات تلقائياً حمايةً من التغيير غير المقصود.' }
-          ],
-          tip: 'في المقررات المشتركة يمكنك التصفية حسب الفصل داخل صفحة الرصد، ولن تعدّل إلا درجات طلاب مجموعتك.',
-          renderMockup: () => (
-            <MockupShell title="صفحة رصد درجات المقرر">
-              <div className="bg-white rounded-xl border border-slate-200 p-2 flex items-center justify-between gap-2">
-                <div className="flex gap-1 bg-slate-100 p-1 rounded-lg text-[10px] font-extrabold">
-                  <span className="bg-[#064E3B] text-white px-2 py-1 rounded">الفصل الأول</span>
-                  <span className="text-slate-500 px-2 py-1">الفصل الثاني</span>
-                  <span className="text-slate-500 px-2 py-1">التكميلي</span>
-                </div>
-                <PinBadge n={1} />
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5 flex items-center justify-between gap-2">
-                <span className="text-[10px] font-extrabold text-slate-700">النمط: نصفي (20) + نهائي (80)</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-extrabold text-slate-700">تحويل إلى مباشر</span>
-                  <PinBadge n={2} />
-                </div>
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5 space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-900">
-                  <span>1. عبد الرحمن حسن</span>
-                  <span className="text-[#064E3B] tabular-nums">المجموع: 89</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-1.5 text-center">
-                    <span className="block text-[9px] text-slate-400 font-bold">نصفي (20)</span>
-                    <span className="text-xs font-extrabold text-slate-900 tabular-nums">18</span>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-1.5 text-center">
-                    <span className="block text-[9px] text-slate-400 font-bold">نهائي (80)</span>
-                    <span className="text-xs font-extrabold text-slate-900 tabular-nums">71</span>
-                  </div>
-                </div>
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded tabular-nums">تم تعبئة 12 من 12</span>
-                  <div className="flex items-center gap-1.5">
-                    <PinBadge n={3} />
-                    <span className="bg-[#064E3B] text-white px-4 py-1 rounded-lg text-[10px] font-extrabold">حفظ</span>
-                  </div>
-                </div>
-              </div>
-            </MockupShell>
-          )
-        },
-        {
-          id: 'lec-unlock-remidi',
-          indexLabel: '03',
-          shortTab: 'طلب التعديل والتكميلي',
-          title: 'طلب تعديل الدرجات ورصد التكميلي',
-          subtitle: 'آلية طلب فتح التعديل عبر واتساب ورصد درجات التكميلي وتنزيل PDF',
-          steps: [
-            { num: 1, title: 'اضغط «طلب تعديل» عند قفل السجل', desc: 'اكتب سبب التعديل واضغط «إشعار الإدارة عبر واتساب وإرسال الطلب» ليصل طلبك فوراً.' },
-            { num: 2, title: 'التعديل وإعادة القفل', desc: 'بعد موافقة الإدارة يُفتح الإدخال؛ عدّل الدرجة ثم اضغط «حفظ التعديل» ليُقفل مجدداً.' },
-            { num: 3, title: 'التكميلي وملخص الدرجات', desc: 'ارصد درجات التكميلي عند فتح فترتها، أو حمّل كشف المادة (PDF) من زر التحميل.' }
-          ],
-          renderMockup: () => (
-            <MockupShell title="طلب فتح التعديل ورصد التكميلي">
-              <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-extrabold text-slate-900">طلب إذن تعديل الدرجات</span>
-                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold">مقفل بعد الحفظ</span>
-                </div>
-                <div className="bg-slate-50 border border-slate-200 rounded-lg p-2 text-[10px] text-slate-500">
-                  السبب: تصحيح درجة الطالب رقم 20240105...
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex-1 bg-[#25D366] text-white py-1.5 px-3 rounded-lg text-[10px] font-extrabold text-center">
-                    إشعار الإدارة عبر واتساب وإرسال الطلب
-                  </div>
-                  <PinBadge n={1} />
-                </div>
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5 flex items-center justify-between gap-2 text-[10px]">
-                <div className="flex items-center gap-1.5">
-                  <PinBadge n={2} />
-                  <span className="font-bold text-slate-700">بعد الموافقة: زر</span>
-                  <span className="bg-emerald-600 text-white px-2 py-0.5 rounded font-extrabold">حفظ التعديل</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <PinBadge n={3} />
-                  <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-bold">PDF + التكميلي</span>
-                </div>
-              </div>
-            </MockupShell>
-          )
-        },
-        {
-          id: 'lec-exam',
-          indexLabel: '04',
-          shortTab: 'إعداد الأسئلة A4',
-          title: 'إعداد أسئلة الاختبارات ومعاينة ورقة A4',
-          subtitle: 'رفع الأسئلة كتابةً أو عبر Word ونسخها بين الفصول ومراجعتها',
-          steps: [
-            { num: 1, title: 'اختر الفترة الاختبارية والمقرر', desc: 'حدد «نهائي ف1 / ف2» أو «تكميلي ف1 / ف2» ثم اختر المادة.' },
-            { num: 2, title: 'أدوات الإدخال السريعة', desc: 'يمكنك الكتابة مباشرة، أو «استيراد من Word»، أو «نسخ من فصل» لتوحيد الأسئلة. الآيات بين { } تُعرض بالخط العثماني.' },
-            { num: 3, title: 'الحفظ الخاص ثم «إرسال النهائي»', desc: 'تُحفظ المسودة لك وحدك ولا تظهر للإدارة؛ وعند الجاهزية اضغط «إرسال النهائي» لإرسالها للجنة. وإذا احتجت للتعديل بعد الإرسال استخدم زر «طلب فتح التعديل».' }
-          ],
-          tip: 'في المقررات المشتركة بين عدة مدرسين يتولى منسق المقرر رفع الأسئلة وتُطبع الورقة باسم «مجموعة المدرسين».',
-          renderMockup: () => (
-            <MockupShell title="محرر أسئلة الاختبارات (A4)">
-              <div className="bg-white rounded-xl border border-slate-200 p-2 flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1 text-[9px] font-extrabold">
-                  <span className="bg-[#064E3B] text-white px-2 py-1 rounded">نهائي ف1</span>
-                  <span className="bg-slate-100 text-slate-600 px-2 py-1 rounded">نهائي ف2</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <PinBadge n={1} />
-                  <span className="bg-blue-50 text-blue-700 border border-blue-200 px-2 py-1 rounded text-[9px] font-extrabold">استيراد Word</span>
-                  <span className="bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded text-[9px] font-extrabold">نسخ من فصل</span>
-                  <PinBadge n={2} />
-                </div>
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
-                <div className="border-b border-slate-200 pb-1.5 flex items-center justify-between text-[9px] text-slate-500 font-bold">
-                  <span>المادة: الإنشاء · المدرس: مجموعة المدرسين</span>
-                  <span>الزمن: 90 دقيقة</span>
-                </div>
-                <div className="text-[10px] font-bold text-slate-800 space-y-1">
-                  <div>السؤال الأول: اكتب تعبيراً لا يقل عن عشرة أسطر...</div>
-                  <div className="text-[9px] text-emerald-800 bg-emerald-50/60 px-2 py-1 rounded border border-emerald-100">
-                    نصيحة: اكتب الآيات بين {'{قُلْ هُوَ اللَّهُ أَحَدٌ}'} لتظهر بالخط القرآني
-                  </div>
-                </div>
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                  <span className="text-[9px] font-bold text-slate-400">معاينة A4 · حفظ تلقائي</span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="bg-slate-100 text-slate-700 px-2 py-1 rounded-lg text-[9px] font-extrabold">حفظ مسودة</span>
-                    <span className="bg-[#064E3B] text-white px-2.5 py-1 rounded-lg text-[9px] font-extrabold">إرسال نهائي</span>
-                    <PinBadge n={3} />
-                  </div>
-                </div>
-              </div>
-            </MockupShell>
-          )
-        }
-      ];
+      return [];
     }
 
     if (audience === 'EXAM_ADMIN') {
@@ -803,12 +605,7 @@ export const RoleUserGuide: React.FC<{ user: User }> = ({ user }) => {
       ];
     }
     if (audience === 'LECTURER') {
-      return [
-        { q: 'لماذا لا أستطيع الضغط على زر «حفظ»؟', a: 'يشترط النظام تعبئة درجات جميع طلاب مجموعتك بدون أي خانة فارغة قبل الحفظ والقفل، وأن يكون الفصل الدراسي مفتوحاً من الإدارة.' },
-        { q: 'في المقرر المشترك بين عدة مدرسين، كيف أعرف طلابي؟', a: 'تظهر لك بطاقة باسم «مجموعتي» تحوي طلاب حلقتك فقط، ويمكنك داخلها تصفية العرض حسب الفصل إذا جمعت طلاباً من فصلين.' },
-        { q: 'ما فائدة شارة «ف2 فقط» أو «ف1 فقط»؟', a: 'تظهر عند إسناد المقرر لمدرس في الفصل الأول ومدرس آخر في الفصل الثاني، ليُفتح لك تبويب الفصل الذي تدرّسه فقط دون التأثير على الفصل الآخر.' },
-        { q: 'كيف أُدخل الآيات القرآنية وأبيات الشعر في ورقة الأسئلة؟', a: 'ضع الآية بين قوسين معقوفين {هكذا} لتظهر تلقائياً بالخط القرآني المعتمد، واستخدم زر إضافة بيت شعر لكتابة الصدر والعجز متناسقين.' }
-      ];
+      return [];
     }
     if (audience === 'EXAM_ADMIN') {
       return [
@@ -829,7 +626,7 @@ export const RoleUserGuide: React.FC<{ user: User }> = ({ user }) => {
       case 'STUDENT':
         return { title: 'دليل استخدام الطالب', desc: 'شرح موجز بالصور التوضيحية لمتابعة الدرجات وتحميل الكشوف والتكميلي' };
       case 'LECTURER':
-        return { title: 'دليل استخدام المدرس', desc: 'شرح موجز لرصد الدرجات الفصلية والتكميلية وإعداد أوراق الاختبارات A4' };
+        return { title: 'دليل المدرس المصوّر', desc: 'الدليل الرسمي المصوّر خطوة بخطوة للدخول وإعداد الأسئلة ورصد الدرجات (16 صفحة).' };
       case 'EXAM_ADMIN':
         return { title: 'دليل إدارة الأسئلة والاختبارات', desc: 'شرح موجز لإدارة فترات الاختبارات ومراجعة النماذج والطباعة المجمعة' };
       default:
@@ -852,6 +649,115 @@ export const RoleUserGuide: React.FC<{ user: User }> = ({ user }) => {
     const msg = `السلام عليكم ورحمة الله وبركاته\nإلى المكرم مسؤول الشؤون الأكاديمية،\n\nالاسم: ${user.name} (${user.id})\nالصفة: ${roleText}\nأرجو المساعدة بخصوص استخدام نظام الامتحانات والدرجات.\n\nوجزاكم الله خيراً.`;
     return `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
   }, [audience, user, supportPhones]);
+
+  if (audience === 'LECTURER') {
+    return (
+      <div className="space-y-4 pb-6" dir="rtl">
+        {/* PDF Header & Actions */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 text-[#064E3B] flex items-center justify-center shrink-0">
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+              </svg>
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-900 leading-snug">{roleHeading.title}</h3>
+              <p className="text-xs text-slate-500 font-medium mt-0.5 leading-relaxed">{roleHeading.desc}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={LECTURER_GUIDE_PDF_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#064E3B] hover:bg-[#053e2f] text-white font-extrabold text-xs transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 shadow-2xs"
+            >
+              <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+              </svg>
+              <span>فتح في نافذة جديدة</span>
+            </a>
+            <a
+              href={LECTURER_GUIDE_PDF_URL}
+              download="دليل_المدرس_المصور.pdf"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold text-xs transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              <span>تحميل الدليل (PDF)</span>
+            </a>
+          </div>
+        </div>
+
+        {/* Desktop & Tablet Embedded PDF Viewer */}
+        <div className="hidden md:block bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+          <iframe
+            src={`${LECTURER_GUIDE_PDF_URL}#view=FitH`}
+            title="دليل المدرس المصوّر"
+            className="w-full h-[78vh] min-h-[620px] border-0 bg-slate-100"
+          />
+        </div>
+
+        {/* Mobile PDF Reader Card */}
+        <div className="md:hidden bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-5 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 text-[#064E3B] flex items-center justify-center mx-auto">
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+            </svg>
+          </div>
+          <div className="space-y-1">
+            <h4 className="text-sm font-extrabold text-slate-900">عرض دليل المدرس المصوّر (PDF)</h4>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              لأفضل قراءة وتصفح واضح لجميع الصفحات والصور التوضيحية على الجوال، افتح ملف الدليل أو قم بتحميله مباشرة.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <a
+              href={LECTURER_GUIDE_PDF_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full min-h-[44px] px-4 py-3 rounded-xl bg-[#064E3B] hover:bg-[#053e2f] text-white font-extrabold text-xs transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-2xs"
+            >
+              <span>فتح وقراءة الدليل المصوّر (PDF)</span>
+            </a>
+            <a
+              href={LECTURER_GUIDE_PDF_URL}
+              download="دليل_المدرس_المصور.pdf"
+              className="w-full min-h-[44px] px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold text-xs transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              <span>تحميل الدليل (PDF)</span>
+            </a>
+          </div>
+        </div>
+
+        {/* Direct Admin Support CTA for Lecturers */}
+        {whatsappHelpUrl && (
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h4 className="text-xs sm:text-sm font-extrabold text-slate-900">هل تحتاج إلى مساعدة إضافية؟</h4>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                إذا واجهت أي مشكلة في البيانات أو كلمة المرور يمكنك التواصل مباشرة مع الإدارة الأكاديمية.
+              </p>
+            </div>
+            <a
+              href={whatsappHelpUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#20ba59] text-white font-extrabold text-xs transition-colors flex items-center justify-center gap-2 shrink-0 whitespace-nowrap shadow-2xs"
+            >
+              <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+              </svg>
+              <span>تواصل مع الإدارة عبر واتساب</span>
+            </a>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 pb-6" dir="rtl">

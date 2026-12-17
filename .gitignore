@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# AI Studio chat image uploads (never commit hosting/panel screenshots)
+public/assets/aistudio/
