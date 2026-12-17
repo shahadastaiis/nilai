@@ -18,7 +18,12 @@ import {
   getEffectiveClassSubjectLecturer,
   MULTI_LECTURER_LABEL
 } from '../services/academicService';
-import { getLecturerExamSubjects, getExamPaperForSubject, getExamPaperId } from '../services/examService';
+import {
+  getLecturerExamSubjects,
+  getExamPaperForSubject,
+  getExamPaperId,
+  isPrivateLecturerDraft
+} from '../services/examService';
 import { store, resetStore } from '../services/store';
 import { GradeStatus, Role, UserStatus } from '../types';
 import {
@@ -522,6 +527,18 @@ describe('Semester 2 Lecturer Override & Multi-Lecturer Cross-Class Groups', () 
     expect(enriched?.isMultiLecturerGroup).toBe(true);
     expect(enriched?.displayLecturerName).toBe(MULTI_LECTURER_LABEL);
     expect(enriched?.lecturerId).toBe('L1');
+  });
+
+  it('keeps unsubmitted lecturer drafts private from Admin until final submission or unlock approval', () => {
+    expect(isPrivateLecturerDraft(null)).toBe(false);
+    expect(isPrivateLecturerDraft({ status: 'DRAFT' })).toBe(true);
+    expect(isPrivateLecturerDraft({ status: 'DRAFT', editRequestStatus: 'REJECTED' })).toBe(true);
+    expect(isPrivateLecturerDraft({ status: 'DRAFT', editRequestStatus: 'APPROVED' })).toBe(false);
+    expect(isPrivateLecturerDraft({ status: 'DRAFT', isAdminDraft: true })).toBe(false);
+    expect(isPrivateLecturerDraft({ status: 'SUBMITTED' })).toBe(false);
+    expect(isPrivateLecturerDraft({ status: 'REVISION' })).toBe(false);
+    expect(isPrivateLecturerDraft({ status: 'RESUBMITTED' })).toBe(false);
+    expect(isPrivateLecturerDraft({ status: 'APPROVED' })).toBe(false);
   });
 });
 

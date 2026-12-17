@@ -165,9 +165,12 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
   const handleLecturerSaveDraft = async (updated: ExamPaperRecord) => {
     await saveExamPaper({
       ...updated,
-      status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT'
+      status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT',
+      isAdminDraft: undefined
     });
-    showSuccess('تم حفظ مسودة الأسئلة بنجاح (يمكنك تعديلها في أي وقت قبل الإرسال النهائي).');
+    showSuccess(
+      'تم حفظ مسودة الأسئلة بنجاح (خاصة بك فقط — لن تظهر للإدارة إلا بعد الضغط على «إرسال النهائي»).'
+    );
   };
 
   const handleLecturerAutoSaveDraft = async (
@@ -175,12 +178,13 @@ export const LecturerExamEditor: React.FC<LecturerExamEditorProps> = ({
   ): Promise<ExamPaperRecord> => {
     return saveExamPaper({
       ...updated,
-      status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT'
+      status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT',
+      isAdminDraft: undefined
     });
   };
 
   const handleLecturerSubmitFinal = async (updated: ExamPaperRecord) => {
-    const saved = await saveExamPaper({ ...updated, status: 'SUBMITTED' });
+    const saved = await saveExamPaper({ ...updated, status: 'SUBMITTED', isAdminDraft: undefined });
     if (saved.status === 'RESUBMITTED') {
       showSuccess('تم إرسال الأسئلة المعدلة بعد المراجعة بنجاح إلى لجنة الاختبارات.');
     } else {

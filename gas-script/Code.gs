@@ -3306,7 +3306,13 @@ function syncExamPapersTableAndPreview(ssParam, incomingRows) {
         const raw = String(r.notes).trim();
         paperMap.set(id, raw);
         try {
-          lastIncomingPaperObj = JSON.parse(raw);
+          const parsedIncoming = JSON.parse(raw);
+          const incSt = String((parsedIncoming && parsedIncoming.status) || 'DRAFT').trim().toUpperCase();
+          const incReq = String((parsedIncoming && parsedIncoming.editRequestStatus) || '').trim().toUpperCase();
+          const incAdm = Boolean(parsedIncoming && parsedIncoming.isAdminDraft);
+          if (!(incSt === 'DRAFT' && incReq !== 'APPROVED' && !incAdm)) {
+            lastIncomingPaperObj = parsedIncoming;
+          }
         } catch (e) {}
       }
     });
@@ -3337,12 +3343,19 @@ function syncExamPapersTableAndPreview(ssParam, incomingRows) {
     }
     if (!p) return;
 
+    const statusCode = String(p.status || 'DRAFT').trim().toUpperCase();
+    const editReqStatus = String(p.editRequestStatus || '').trim().toUpperCase();
+    const isAdminDraft = Boolean(p.isAdminDraft);
+    // المسودة الخاصة بالمدرس لا تظهر في شيت الإدارة والمعاينة حتى يضغط الإرسال النهائي
+    if (statusCode === 'DRAFT' && editReqStatus !== 'APPROVED' && !isAdminDraft) {
+      return;
+    }
+
     const yearId = String(p.academicYearId || '').trim();
     const yearName = yearNameMap[yearId] || yearId;
     const periodCode = String(p.period || 'UAS_SEM1').trim();
     const periodLabel = EXAM_PERIOD_ARABIC_MAP[periodCode] || periodCode;
     const genderAr = String(p.classGender || '').toUpperCase() === 'FEMALE' ? 'بنات' : 'بنين';
-    const statusCode = String(p.status || 'DRAFT').trim();
     const baseStatusAr = EXAM_STATUS_ARABIC_MAP[statusCode] || statusCode;
     const statusAr = p.isPrintedInEnvelope ? (baseStatusAr + ' [في المظروف السري ✓]') : baseStatusAr;
     const formattedQ = formatQuestionsForSpreadsheetCell(p.questions || []);

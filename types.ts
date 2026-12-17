@@ -319,6 +319,7 @@ export interface ExamPaperRecord {
   semester: 1 | 2;
   isRemidi: boolean;
   status: ExamPaperStatus;
+  isAdminDraft?: boolean;         // مسودة أنشأها مسؤول الأسئلة مباشرة (ليست مسودة خاصة بالمدرس)
   instructionText: string; // {{PETUNJUK}}
   durationText?: string;   // {{WAKTU}}
   questions: ExamQuestionItem[];

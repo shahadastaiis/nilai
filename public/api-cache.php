@@ -568,6 +568,20 @@ function role_is_admin_soal_putri($role) { return $role === 'ADMIN_SOAL_PUTRI'; 
 function role_is_any_grade_admin($role) { return $role === 'ADMIN' || $role === 'ADMIN_PUTRI'; }
 function role_is_any_exam_admin($role) { return $role === 'ADMIN' || $role === 'ADMIN_SOAL' || $role === 'ADMIN_SOAL_PUTRI'; }
 
+function is_private_lecturer_exam_draft($remidiRow) {
+    if (!is_array($remidiRow)) return false;
+    $rid = trim((string)(isset($remidiRow['id']) ? $remidiRow['id'] : ''));
+    if (strpos($rid, 'EXAMPAPER_') !== 0) return false;
+    $rawNotes = isset($remidiRow['notes']) ? (string)$remidiRow['notes'] : '';
+    if (trim($rawNotes) === '') return true;
+    $paper = @json_decode($rawNotes, true);
+    if (!is_array($paper)) return false;
+    $status = strtoupper(trim((string)(isset($paper['status']) ? $paper['status'] : 'DRAFT')));
+    $editReqStatus = strtoupper(trim((string)(isset($paper['editRequestStatus']) ? $paper['editRequestStatus'] : '')));
+    $isAdminDraft = !empty($paper['isAdminDraft']);
+    return $status === 'DRAFT' && $editReqStatus !== 'APPROVED' && !$isAdminDraft;
+}
+
 function filter_dataset_for_actor($fullData, $actor) {
     $role = strtoupper(trim((string)$actor['role']));
     $uidLower = strtolower(trim((string)$actor['id']));
@@ -595,8 +609,13 @@ function filter_dataset_for_actor($fullData, $actor) {
         }
     }
 
-    // 1. SUPER ADMIN: Semua data, namun kolom password TETAP dibuang 100%!
+    // 1. SUPER ADMIN: Semua data, namun kolom password TETAP dibuang & draf soal pribadi dosen (belum kirim final) disembunyikan!
     if (role_is_super_admin($role)) {
+        $filteredAdminRemidi = array();
+        foreach ($remidiRecords as $rr) {
+            if (is_private_lecturer_exam_draft($rr)) continue;
+            $filteredAdminRemidi[] = $rr;
+        }
         return array(
             'users' => array_values(array_map('sanitize_user_record', $users)),
             'academic_years' => $academicYears,
@@ -608,7 +627,7 @@ function filter_dataset_for_actor($fullData, $actor) {
             'grades' => $grades,
             'grade_edit_requests' => $editRequests,
             'remidi_settings' => $remidiSettings,
-            'remidi_records' => $remidiRecords,
+            'remidi_records' => $filteredAdminRemidi,
             'admin_whatsapp' => $adminWa,
             'metadata' => $metadata,
         );
@@ -666,6 +685,9 @@ function filter_dataset_for_actor($fullData, $actor) {
                 continue;
             }
             if ($rid === 'ADMIN_WA_SETTINGS_GLOBAL') {
+                continue;
+            }
+            if (is_private_lecturer_exam_draft($rr)) {
                 continue;
             }
             $csId = trim((string)(isset($rr['classSubjectId']) ? $rr['classSubjectId'] : ''));
@@ -740,6 +762,9 @@ function filter_dataset_for_actor($fullData, $actor) {
                 continue;
             }
             if (strpos($rid, 'EXAMPAPER_') === 0) {
+                if (is_private_lecturer_exam_draft($rr)) {
+                    continue;
+                }
                 $csId = trim((string)(isset($rr['classSubjectId']) ? $rr['classSubjectId'] : ''));
                 $cid = trim((string)(isset($rr['classId']) ? $rr['classId'] : ''));
                 if (isset($scopedCsIds[$csId]) || isset($scopedClassIds[$cid])) {
@@ -2331,12 +2356,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     exit;
                                 }
                             }
-                            // Pastikan dosen tidak bisa memalsukan persetujuan unlock
+                            // Pastikan dosen tidak bisa memalsukan persetujuan unlock atau flag isAdminDraft
+                            $mutatedPaper = false;
+                            if (!empty($incomingPaper['isAdminDraft'])) {
+                                unset($incomingPaper['isAdminDraft']);
+                                $mutatedPaper = true;
+                            }
                             if (isset($incomingPaper['editRequestStatus']) && in_array(strtoupper((string)$incomingPaper['editRequestStatus']), array('APPROVED', 'REJECTED'), true)) {
                                 if (!is_array($existingPaper) || (isset($existingPaper['editRequestStatus']) ? $existingPaper['editRequestStatus'] : '') !== $incomingPaper['editRequestStatus']) {
                                     $incomingPaper['editRequestStatus'] = is_array($existingPaper) && isset($existingPaper['editRequestStatus']) ? $existingPaper['editRequestStatus'] : null;
-                                    $rec['notes'] = json_encode($incomingPaper, JSON_UNESCAPED_UNICODE);
+                                    $mutatedPaper = true;
                                 }
+                            }
+                            if ($mutatedPaper) {
+                                $rec['notes'] = json_encode($incomingPaper, JSON_UNESCAPED_UNICODE);
                             }
                         }
                         $sanitizedRecords[] = $rec;

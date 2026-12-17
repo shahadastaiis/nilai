@@ -26,6 +26,13 @@ export { DEFAULT_EXAM_DURATION, DEFAULT_EXAM_INSTRUCTION, LEGACY_DEFAULT_EXAM_IN
 export const getExamPaperId = (yearId: string, classSubjectId: string, period: ExamPeriodType): string =>
   `EXAMPAPER_${safeString(yearId)}_${safeString(classSubjectId)}_${period}`;
 
+export const isPrivateLecturerDraft = (
+  paper?: Pick<ExamPaperRecord, 'status' | 'editRequestStatus' | 'isAdminDraft'> | null
+): boolean => {
+  if (!paper) return false;
+  return paper.status === 'DRAFT' && paper.editRequestStatus !== 'APPROVED' && !paper.isAdminDraft;
+};
+
 export const getExamSettings = (yearId: string): ExamSettings => {
   const cleanYear = safeString(yearId);
   if (!cleanYear) {
@@ -251,6 +258,7 @@ export const saveExamPaper = async (paperInput: ExamPaperRecord): Promise<ExamPa
     semester,
     isRemidi,
     status: effectiveStatus,
+    isAdminDraft: isFinalizingSubmission ? undefined : paperInput.isAdminDraft ? true : undefined,
     previousRevisionNotes: preservedPreviousNotes,
     editRequestStatus: isFinalizingSubmission
       ? undefined

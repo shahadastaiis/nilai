@@ -37,6 +37,7 @@ import {
   isAdminSoalPutri,
   isFemaleScopedAdmin,
   isMultiLecturerClassSubject,
+  isPrivateLecturerDraft,
   MULTI_LECTURER_LABEL,
   subscribeToData
 } from '../../services/dataService';
@@ -170,7 +171,8 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         const coordinatorName = lecturer ? lecturer.name : effectiveLecturerId;
         const isMulti = Boolean(sub.isMultiLecturerGroup || isMultiLecturerClassSubject(sub.id));
         const displayLecturerName = isMulti ? MULTI_LECTURER_LABEL : coordinatorName;
-        const paper = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+        const rawPaper = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+        const paper = rawPaper && !isPrivateLecturerDraft(rawPaper) ? rawPaper : null;
         const hasQuestions = Boolean(paper && paper.questions.length > 0);
         const effectiveStatus: 'EMPTY' | ExamPaperStatus = !hasQuestions
           ? 'EMPTY'
@@ -284,7 +286,8 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       if (selectedClassId !== 'ALL' && sub.classId !== selectedClassId) return;
 
       total++;
-      const p = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+      const rawP = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+      const p = rawP && !isPrivateLecturerDraft(rawP) ? rawP : null;
       if (p && p.editRequestStatus === 'PENDING') {
         unlockRequests++;
       }
@@ -317,7 +320,8 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
       if (selectedGender !== 'ALL' && g !== selectedGender) return;
       if (bulkPrintClassId !== 'ALL' && sub.classId !== bulkPrintClassId) return;
 
-      const p = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+      const rawP = getExamPaperForSubject(selectedYearId, sub.id, selectedPeriod);
+      const p = rawP && !isPrivateLecturerDraft(rawP) ? rawP : null;
       if (!p || p.questions.length === 0) return;
 
       if (bulkPrintCategory === 'FOR_REVIEW') {
@@ -423,9 +427,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
         r =>
           r.paper &&
           r.hasQuestions &&
-          (r.effectiveStatus === 'SUBMITTED' ||
-            r.effectiveStatus === 'RESUBMITTED' ||
-            r.effectiveStatus === 'DRAFT')
+          (r.effectiveStatus === 'SUBMITTED' || r.effectiveStatus === 'RESUBMITTED')
       )
       .map(r => r.paper!.id);
 
@@ -689,7 +691,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
     const allInPeriod = getExamPapersByYear(selectedYearId, editingPaper.period);
     return allInPeriod
       .filter(p => {
-        if (p.id === editingPaper.id || p.questions.length === 0) return false;
+        if (p.id === editingPaper.id || p.questions.length === 0 || isPrivateLecturerDraft(p)) return false;
         if (lockedGender && normalizeGender(p.classGender) !== lockedGender) return false;
         return true;
       })
@@ -715,25 +717,36 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
           onApproveEditUnlock={handleApproveUnlockRequest}
           onRejectEditUnlock={handleRejectUnlockRequest}
           onSaveDraft={async updated => {
-            await saveExamPaper(updated);
+            await saveExamPaper({
+              ...updated,
+              isAdminDraft:
+                updated.status === 'DRAFT' && updated.editRequestStatus !== 'APPROVED'
+                  ? true
+                  : undefined
+            });
             setEditingPaper(null);
             showSuccess('تم حفظ التعديلات على الأسئلة بنجاح.');
           }}
           onAutoSaveDraft={async updated => {
+            const nextStatus = updated.status === 'REVISION' ? 'REVISION' : 'DRAFT';
             const saved = await saveExamPaper({
               ...updated,
-              status: updated.status === 'REVISION' ? 'REVISION' : 'DRAFT'
+              status: nextStatus,
+              isAdminDraft:
+                nextStatus === 'DRAFT' && updated.editRequestStatus !== 'APPROVED'
+                  ? true
+                  : undefined
             });
             setEditingPaper(prev => (prev && prev.id === saved.id ? saved : prev));
             return saved;
           }}
           onSubmitFinal={async updated => {
-            await saveExamPaper({ ...updated, status: 'SUBMITTED' });
+            await saveExamPaper({ ...updated, status: 'SUBMITTED', isAdminDraft: undefined });
             setEditingPaper(null);
             showSuccess('تم حفظ الأسئلة بنجاح.');
           }}
           onApproveDirectly={async updated => {
-            await saveExamPaper({ ...updated, status: 'APPROVED' });
+            await saveExamPaper({ ...updated, status: 'APPROVED', isAdminDraft: undefined });
             setEditingPaper(null);
             showSuccess('تم حفظ التعديلات واعتماد الأسئلة نهائياً.');
           }}
@@ -1111,7 +1124,7 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
               : 'border-slate-200 bg-white'
           }`}
         >
-          <div className="text-[11px] font-bold text-slate-500">لم يتم الإدخال بعد</div>
+          <div className="text-[11px] font-bold text-slate-500">لم يُرسل نهائياً بعد</div>
           <div className="text-lg font-extrabold text-slate-700 tabular-nums mt-0.5">
             {stats.empty}
           </div>
@@ -1291,14 +1304,14 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                               <span>
                                 {row.paper?.editRequestStatus === 'APPROVED'
                                   ? 'مفتوح للتعديل (بموافقة)'
-                                  : 'مسودة لدى المدرس'}
+                                  : 'مسودة الإدارة'}
                               </span>
                             </span>
                           )}
                           {row.effectiveStatus === 'EMPTY' && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-500 text-xs font-bold">
                               <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                              <span>لم يتم الإدخال</span>
+                              <span>لم يُرسل نهائياً</span>
                             </span>
                           )}
 
@@ -1346,7 +1359,11 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                                   </button>
                                 </>
                               )}
-                              {row.effectiveStatus !== 'APPROVED' ? (
+                              {row.effectiveStatus === 'DRAFT' && row.paper.editRequestStatus === 'APPROVED' ? (
+                                <span className="h-8 px-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-extrabold inline-flex items-center">
+                                  بانتظار إعادة الإرسال
+                                </span>
+                              ) : row.effectiveStatus !== 'APPROVED' ? (
                                 <button
                                   type="button"
                                   onClick={() => handleApproveSingle(row.paper!)}
@@ -1470,12 +1487,12 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                         )}
                         {row.effectiveStatus === 'DRAFT' && (
                           <span className="px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold">
-                            {row.paper?.editRequestStatus === 'APPROVED' ? 'مفتوح للتعديل' : 'مسودة'}
+                            {row.paper?.editRequestStatus === 'APPROVED' ? 'مفتوح للتعديل' : 'مسودة الإدارة'}
                           </span>
                         )}
                         {row.effectiveStatus === 'EMPTY' && (
                           <span className="px-2.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-500 text-xs font-bold">
-                            لم يدخل
+                            لم يُرسل
                           </span>
                         )}
                       </div>
@@ -1548,7 +1565,11 @@ export const AdminExamManager: React.FC<AdminExamManagerProps> = ({
                           : 'grid-cols-2'
                       }`}
                     >
-                      {row.effectiveStatus !== 'APPROVED' ? (
+                      {row.effectiveStatus === 'DRAFT' && row.paper.editRequestStatus === 'APPROVED' ? (
+                        <span className="h-9 px-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-extrabold inline-flex items-center justify-center">
+                          بانتظار الإرسال
+                        </span>
+                      ) : row.effectiveStatus !== 'APPROVED' ? (
                         <button
                           type="button"
                           onClick={() => handleApproveSingle(row.paper!)}

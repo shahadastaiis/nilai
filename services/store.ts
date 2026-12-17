@@ -519,6 +519,7 @@ export const parseExamPaperFromRowOrObject = (raw: any): ExamPaperRecord | null 
       semester,
       isRemidi,
       status,
+      isAdminDraft: source.isAdminDraft === true ? true : undefined,
       instructionText: normalizeExamInstructionValue(source.instructionText),
       durationText: safeString(source.durationText) || DEFAULT_EXAM_DURATION,
       questions,
